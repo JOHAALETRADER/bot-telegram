@@ -61,7 +61,7 @@ DASHBOARD_URL = (
     or "https://johaale-tracking-production.up.railway.app/dashboard"
 ).strip()
 
-BOT_VERSION = "v7.11.23-20261125-OWNER-CHANNEL-RESTORE"
+BOT_VERSION = "v7.11.24-20261130-DEPOSIT-REPORT"
 # v7.11.03: añade únicamente botones administrativos VALIDAR ID / ID ERRADO / GESTIONAR al aviso PREMIUM100_ID_PENDING. Reutiliza los callbacks Stockity ya existentes y no altera lógica de promoción, cupos, reservas, depósitos, niveles, VIP, tracking, IA, campañas ni reportes.
 # v7.11.02: corrige de forma aislada la atribución Meta/ADS del canal: reconoce SOURCE-ADS en ChatJoinRequest aunque Telegram omita username del canal, fija ADS antes de aprobar para evitar carrera con ChatMemberUpdated y conserva ADS al enviar el alta al tracking. No altera PREMIUM100, niveles, depósitos, VIP, IA, campañas ni reportes.
 # v7.11.01: muestra el tiempo REAL restante de la reserva PREMIUM100 al volver a entrar o pulsar de nuevo; salir/reentrar nunca reinicia los 90 min. Conserva intacta toda la lógica v7.11.00.
@@ -6648,9 +6648,14 @@ def _deposit_review_followup_query(question: str) -> bool:
     t = _norm(question or "")
     if not t or _is_hypothetical_other_person(question):
         return False
+    # A simple completed report can mention the campaign it belongs to.
+    # Reuse only a real pending receipt, never an older proof for a new payment.
+    if (_is_deposit_report_intent(question) and not _pending_ai_question_tail(question)
+            and not re.search(r"[?¿]|otra cuenta|nuevo deposito|otro deposito|deposito adicional|another account|new deposit|another deposit|additional deposit", t)):
+        return True
     if re.search(r"promo|upgrade|subir de nivel|cuanto (?:debo|necesito|falta)|cuanto cuesta|que incluye|beneficio|otra cuenta|nuevo deposito|otro deposito|deposito adicional|how much|what.+include|benefit|another account|new deposit|another deposit|additional deposit", t):
         return False
-    if _is_transaction_reference(question) and _is_deposit_report_intent(question):
+    if _is_deposit_report_intent(question):
         return True
     if _is_short_acknowledgement(question):
         return True
@@ -12853,6 +12858,8 @@ def _pending_ai_question_tail(text_value: str) -> str:
     patterns = (
         r"(?:^|[;,.!\n]\s*|\s+y\s+)(¿?\s*(?:qué|que|cómo|como|cuánto|cuanto|cuándo|cuando|dónde|donde|por\s+qué|por\s+que)\b.*)$",
         r"(?:^|[;,.!\n]\s*|\s+y\s+)(¿?\s*(?:puedo|podría|podria|debo|tengo\s+que|quiero\s+saber|me\s+gustaría\s+saber|me\s+gustaria\s+saber)\b.*)$",
+        # Keep an English follow-up attached to a completed ID/deposit action.
+        r"(?:^|[;,.!\n]\s*|\s+(?:and|also)\s+)(\s*(?:what|how|when|where|why|can|could|should|will|do|i\s+(?:want\s+to\s+know|need|would\s+like))\b.*)$",
         # Solicitudes pegadas a una acción operativa, aunque no vengan en forma de pregunta.
         # Ej.: "Ya deposité, quiero el canal de señales diario".
         r"(?:^|[;,.!\n]\s*|\s+y\s+|\s+también\s+|\s+tambien\s+|\s+además\s+|\s+ademas\s+)(\s*(?:quiero|necesito|dame|envíame|enviame|me\s+gustaría|me\s+gustaria)\b.*)$",
@@ -13254,42 +13261,71 @@ def _personal_escalation_intent(texto: str):
 
 
 def _is_deposit_report_intent(texto: str) -> bool:
-    """Reconoce que el usuario YA realizó un depósito, incluido un redepósito.
+    """Recognize completed deposit reports, not amounts, plans or failed attempts.
 
-    Cubre lenguaje natural como "hice otro depósito", "hice un nuevo depósito",
-    "volví a depositar", "deposité otra vez" y errores ortográficos frecuentes
-    como "hise otro deposito". No confunde preguntas/futuros del tipo
-    "¿puedo hacer otro depósito?" o "voy a depositar" con un depósito ya hecho.
+    Normalize line breaks and combine action/status with deposit/account context;
+    different amounts and natural ES/EN wording use the existing review flow.
+    This detector never validates money, an ID, a reservation or a VIP level.
     """
-    t = _norm(texto or "")
+    t = re.sub(r"\s+", " ", _norm(texto or "")).replace("’", "'").strip()
     if not t:
         return False
 
     completed_patterns = (
-        # Primer depósito o redepósito expresado como acción ya realizada.
-        r"\b(?:ya\s+)?(?:hice|hise|ise|realice|realize|efectue)\b.{0,28}\b(?:otro|nuevo|adicional|un\s+nuevo)?\s*(?:deposito|pago)\b",
-        r"\b(?:ya\s+)?(?:deposite|depositamos)\b(?:.{0,22}\b(?:otra\s+vez|de\s+nuevo|otro|adicional|nuevo))?\b",
-        r"\b(?:volvi|volvimos)\s+a\s+(?:depositar|hacer\s+un\s+deposito)\b",
-        r"\b(?:acabo|acabamos)\s+de\s+(?:depositar|hacer\s+(?:otro|un\s+nuevo|un)?\s*deposito)\b",
-        r"\b(?:otro|nuevo|adicional)\s+(?:deposito|pago)\b.{0,18}\b(?:listo|hecho|realizado|enviado)\b",
-        r"\b(?:ya\s+)?(?:pague|pago\s+hecho)\b",
+        r"\b(?:hice|hise|ise|hicimos|realice|realize|realizamos|efectue|efectuamos|complete|completamos)\b.{0,40}\b(?:deposito|pago)\b",
+        r"\b(?:deposite|depositamos|redeposite)\b",
+        r"\bdepositado\b",
+        r"\b(?:volvi|volvimos)\s+a\s+(?:depositar|hacer\s+(?:un\s+)?deposito)\b",
+        r"\b(?:acabo|acabamos|termine|terminamos)\s+de\s+(?:depositar|(?:hacer|realizar|efectuar)\s+(?:(?:otro|un|nuevo|el|mi)\s+)*deposito)\b",
+        # Status belongs to the deposit even if the amount sits between them.
+        r"\b(?:deposito|pago)\b.{0,60}?\b(?:listo|hecho|realizado|efectuado|completado|exitoso|enviado|aprobado)\b",
+        r"\b(?:listo|hecho|realizado|efectuado|completado)\s*[,!:.-]?\s+(?:(?:el|mi|primer|otro|nuevo|segundo|tercer)\s+)*deposito\b",
+        r"\bya\s+(?:(?:esta|quedo)\s+(?:(?:listo|hecho|realizado)\s+)?)?(?:el|mi)\s+deposito\b",
+        r"\b(?:pague|pago\s+hecho)\b",
+        r"\bdeposited\b|\b(?:made|completed|finished)\b.{0,30}\b(?:deposit|payment)\b",
+        r"\bdeposit\b.{0,50}?\b(?:done|made|completed|successful|sent|finished)\b",
+        # Colloquial funding needs account context or an explicit money reference.
+        r"\b(?:meti|metimos|ingrese|ingresamos|cargue|cargamos|recargue|recargamos|fondee|fondeamos|anadi|anadimos|agregue|agregamos|puse|pusimos|abone|abonamos|transferi|transferimos|envie|enviamos)\b.{0,100}",
+        r"\b(?:funded|topped\s+up|added|put|transferred|loaded|sent)\b.{0,100}",
     )
-    if any(re.search(p, t) for p in completed_patterns):
-        return True
+    funding_verbs = r"^(?:meti|metimos|ingrese|ingresamos|cargue|cargamos|recargue|recargamos|fondee|fondeamos|anadi|anadimos|agregue|agregamos|puse|pusimos|abone|abonamos|transferi|transferimos|envie|enviamos|funded|topped\s+up|added|put|transferred|loaded|sent)\b"
+    money = r"\d|\b(?:cien|cincuenta|doscientos|trescientos|quinientos|dinero|plata|fondos|dolares|usd|money|funds|dollars|hundred)\b|\$"
+    account = r"\b(?:cuenta|broker|stockity|stokity|stoc?kity|binomo|exnova|account)\b"
+    for pattern in completed_patterns:
+        for match in re.finditer(pattern, t):
+            # Read only this clause: 'no he depositado' is not an announcement;
+            # 'no sabia como, pero ya deposite' still is an announcement.
+            prefix = re.split(r"[.!?;,:]|\b(?:pero|but|porque|because)\b", t[:match.start()])[-1]
+            if re.search(r"\b(?:no|nunca|tampoco|ni|sin|not|never|haven't|hasn't|didn't|don't|won't|couldn't|cannot|can't)\b(?:\s+\w+){0,5}\s*$", prefix):
+                continue
+            if re.search(r"\b(?:cuando|hasta que|en cuanto|antes de que|if|when|once|until|unless|voy a|vamos a|quiero|necesito|debo|deberia|podria|puedo|puedes|ojala|puede que|will|going to|want to|need to)\b(?:\s+\w+){0,4}\s*$", prefix):
+                continue
+            if re.search(r"\bsi\s+(?:tengo|tuviera|tuviese|hubiera|hubiese|hiciera|realizara|estuviera|fuera)\b", prefix):
+                continue
+            candidate = match.group()
+            if re.search(r"\b(?:no|not|nunca|never|para|por realizar|to be)\b", candidate):
+                continue
+            # A failed/pending credit needs its contextual support answer.
+            clause = re.split(r"[.!?;]", t[match.start():])[0]
+            if re.search(r"\b(?:rechazad\w*|fallid\w*|pendiente|failed|rejected|pending)\b|\bno\s+(?:se\s+|me\s+|ha\s+|han\s+)*(?:llega|aparece|acredita\w*|refleja\w*|recibi\w*)\b|\b(?:not|hasn't|haven't|didn't|doesn't)\s+(?:been\s+|show\w*\s+)*(?:received|credited|arrived|appear\w*)\b", clause):
+                continue
+            if re.match(funding_verbs, candidate):
+                candidate = re.split(r"[!?;]|\s+(?:y|and)\s+", candidate)[0]
+                inherent_funding = re.match(r"^(?:fondee|fondeamos|funded|recargue|recargamos|topped\s+up)\b", candidate)
+                has_account = re.search(account, candidate)
+                explicit_money = re.search(r"\$|\b(?:usd|dolares|dollars|dinero|plata|fondos|money|funds)\b", candidate)
+                if not ((has_account and (inherent_funding or re.search(money, candidate))) or (explicit_money and re.search(money, candidate))):
+                    continue
+            return True
 
+    # Pasted transaction references keep their existing unapproved receipt route.
     if _is_transaction_reference(texto) and not re.search(
         r"[?¿]|\b(?:como|donde|cuando|por que|cuanto|puedo|puedes|quiero saber|necesito saber|"
         r"voy a|no llega|no aparece|rechaz\w*|pendiente|how|where|when|why|can|could|"
         r"will|going to|failed|rejected|pending|not received)\b", t):
         return True
 
-    # Frases históricas ya soportadas.
-    return any(k in t for k in (
-        "ya deposite", "ya hice el deposito", "deposito listo", "ya esta el deposito",
-        "ya me llego el deposito", "ya me llego el pago", "i deposited",
-        "deposit done", "i made the deposit", "i made another deposit",
-        "i deposited again", "another deposit done",
-    ))
+    return any(k in t for k in ("ya me llego el deposito", "ya me llego el pago"))
 
 
 def _is_min_50_intent(texto: str) -> bool:
@@ -16846,7 +16882,7 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await send_admin_auto_log(context, update, "COPIED_LIVE_NOTICE", copied_live_answer)
         return
 
-    if _premium100_question(texto) and not _extract_candidate_trading_id(texto):
+    if _premium100_question(texto) and not _extract_candidate_trading_id(texto) and not _is_deposit_report_intent(texto):
         schedule_ai_reply(update, context, texto)
         return
 
@@ -17270,6 +17306,9 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
         await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)))
         await send_admin_auto_log(context, update, "AUTO_DEPOSIT_CONFIRM", msg)
+        tail = _pending_ai_question_tail(texto)
+        if tail:
+            schedule_ai_reply(update, context, tail, answered_topics=["DEPOSITO"])
         return
 
     if intent == "ID_SUBMIT":
