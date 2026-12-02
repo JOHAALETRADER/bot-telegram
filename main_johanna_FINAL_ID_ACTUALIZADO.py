@@ -61,7 +61,7 @@ DASHBOARD_URL = (
     or "https://johaale-tracking-production.up.railway.app/dashboard"
 ).strip()
 
-BOT_VERSION = "v7.11.24-20261130-DEPOSIT-REPORT"
+BOT_VERSION = "v7.11.25-20261201-CONTEXTUAL-REPLIES"
 # v7.11.03: añade únicamente botones administrativos VALIDAR ID / ID ERRADO / GESTIONAR al aviso PREMIUM100_ID_PENDING. Reutiliza los callbacks Stockity ya existentes y no altera lógica de promoción, cupos, reservas, depósitos, niveles, VIP, tracking, IA, campañas ni reportes.
 # v7.11.02: corrige de forma aislada la atribución Meta/ADS del canal: reconoce SOURCE-ADS en ChatJoinRequest aunque Telegram omita username del canal, fija ADS antes de aprobar para evitar carrera con ChatMemberUpdated y conserva ADS al enviar el alta al tracking. No altera PREMIUM100, niveles, depósitos, VIP, IA, campañas ni reportes.
 # v7.11.01: muestra el tiempo REAL restante de la reserva PREMIUM100 al volver a entrar o pulsar de nuevo; salir/reentrar nunca reinicia los 90 min. Conserva intacta toda la lógica v7.11.00.
@@ -1701,7 +1701,7 @@ async def _premium100_admin_ids(context, page: int = 0):
 
 
 def _premium100_answer(question: str, chat_id: int, lang: str = "es") -> str:
-    if _broker_bonus_mention(question):
+    if _broker_bonus_mention(question) or _is_deposit_report_intent(question):
         return ""
     for_other = _is_hypothetical_other_person(question)
     part = None if for_other else _premium100_participant(chat_id)
@@ -1722,6 +1722,13 @@ def _premium100_answer(question: str, chat_id: int, lang: str = "es") -> str:
         return ("The Premium USD 100 promotion is paused. I cannot promise this benefit while it is paused. The normal Premium minimum remains USD 200." if en else "La promoción Premium por USD 100 está pausada. No puedo prometer ese beneficio mientras esté pausada. El mínimo normal de Premium sigue siendo USD 200.")
     if available <= 0 and not protected:
         return ("There are no available Premium USD 100 slots. The normal levels remain unchanged." if en else "No quedan cupos disponibles de Premium por USD 100. Los niveles habituales conservan sus condiciones.")
+    availability_only = bool(re.search(
+        r"sigue|aun|todavia|esta activa|hay cupos|quedan cupos|disponib|still|available|active|any slots", _norm(question))) and not re.search(
+        r"como|requisit|condicion|reserva|venc|cuanto tiempo|how|condition|requirement|reserv|expir", _norm(question))
+    if availability_only and not protected:
+        return (f"Yes, the promotion is active: {available}/{counts['total']} slots are available. Premium requires a personal USD 100 deposit into your own trading account instead of USD 200, exclusively for new Stockity accounts enrolled in the promotion. My community is free. See the conditions in the promotion button."
+                if en else
+                f"Sí, la promoción está activa: quedan {available}/{counts['total']} cupos. Permite acceder a Premium con un depósito personal de USD 100 en tu propia cuenta de trading, en vez de USD 200, exclusivamente para cuentas nuevas de Stockity inscritas en la promoción. Mi comunidad es gratuita. Puedes ver las condiciones en el botón de la promoción.")
     msg = offer + (f"\n\nAvailable slots: {available}/{counts['total']}." if en else f"\n\nCupos disponibles: {available}/{counts['total']}.")
     if status == 'PROOF_PENDING':
         msg += "\n\nYour receipt was received and your slot is protected while Johanna reviews it." if en else "\n\nTu comprobante ya fue recibido y tu cupo está protegido mientras Johanna lo revisa."
@@ -1733,7 +1740,8 @@ def _premium100_answer(question: str, chat_id: int, lang: str = "es") -> str:
         msg += "\n\nYour Stockity ID is already validated; do not repeat registration. Your promotional enrollment is not confirmed in the system. Johanna must review and link it before I can confirm this benefit. Do not deposit expecting the promotion until she confirms it." if en else "\n\nTu ID Stockity ya está validado; no repitas el registro. Tu inscripción promocional no está confirmada en el sistema. Johanna debe revisarla y vincularla antes de que pueda confirmarte este beneficio. No deposites esperando la promoción hasta tener esa confirmación."
     else:
         msg += "\n\nUse the official promotion entry, send your new Stockity account ID and wait for validation before depositing." if en else "\n\nEntra por la promoción oficial, envía el ID de tu cuenta nueva Stockity y espera su validación antes de depositar."
-    msg += "\n\nA 90-minute reservation is available only for the last 5 slots, after ID validation. Outside this promotion, Basic/Premium/Prestige keep their normal thresholds." if en else "\n\nLa reserva de 90 minutos aplica solo en los últimos 5 cupos, después de validar el ID. Fuera de esta promoción, Básico/Premium/Prestige mantienen sus mínimos normales."
+    if available <= 5 or re.search(r"reserva|venc|tiempo|reserv|expir|how long", _norm(question)):
+        msg += "\n\nA 90-minute reservation is available only for the last 5 slots, after ID validation." if en else "\n\nLa reserva de 90 minutos aplica solo en los últimos 5 cupos, después de validar el ID."
     return _clarify_free_community(msg, lang)
 
 
@@ -6787,7 +6795,7 @@ def _broker_bonus_lookup_reply(question: str, lang: str = "es") -> str:
 
 
 def _ai_access_amount_query(text: str) -> bool:
-    if _broker_bonus_only_query(text):
+    if _broker_bonus_only_query(text) or _is_deposit_report_intent(text):
         return False
     if _deposit_review_followup_query(text):
         return False
@@ -6908,6 +6916,73 @@ def _manual_wait_ack_reply(question: str, chat_id: int, lang: str = "es") -> str
     return "Got it 😊" if lang == "en" else "De acuerdo 😊"
 
 
+def _live_information_reply(question: str, chat_id: int = None, lang: str = "es") -> str:
+    """Read-only facts for a live question or a short follow-up to the latest turn."""
+    t = _norm(question or "")
+    if not t or re.search(r"\bid\b|deposit|transfer|bono|bonus|registro|registrar|sign up|retir|withdraw|curso|course|modulo|module|software|herramienta|panel|bot ia|senal|signal|precio|cost|cuesta|beneficio|incluye", t):
+        return ""
+    explicit = bool(re.search(r"\blives?\b|en vivo|directo|transmi|trasmi|\bzoom\b|tiktok|youtube", t))
+    followup = bool(re.search(r"horari|que hora|que dia|cuando|por donde|que medio|plataforma|entrar|unirme|acceso|enlace|what time|when|where|platform|join|access|link", t))
+    if not explicit:
+        if chat_id is None or len(t.split()) > 25 or not followup:
+            return ""
+        try:
+            latest = next((x for x in reversed(_load_ai_history(chat_id))
+                           if x.get("role") == "assistant" and str(x.get("content") or "").strip()), {})
+        except Exception:
+            return ""
+        if not re.search(r"\blives?\b|en vivo|live session|livestream|\bzoom\b|tiktok|youtube", _norm(latest.get("content", ""))):
+            return ""
+    schedule = bool(re.search(r"horari|que hora|que dia|cuando|what time|what day|\bwhen\b|schedule", t))
+    access = bool(re.search(r"entrar|ingresar|unirme|verlos|acceso|enlace|link|join|watch|access", t))
+    platform = bool(re.search(r"por donde|donde|que medio|plataforma|transmi|trasmi|\bzoom\b|tiktok|youtube|where|platform|stream", t))
+    if not (schedule or access or platform):
+        return ""
+    vip_only = bool(re.search(r"\bvip\b|privad|private", t)) and not re.search(r"public|tiktok|youtube", t)
+    en = lang == "en"
+    blocks = []
+    if vip_only:
+        return ("Private VIP sessions take place on Zoom. I announce the schedule and share the meeting link beforehand in the VIP channel."
+                if en else "Las sesiones privadas VIP son por Zoom. Anuncio el horario y comparto el enlace de la sala previamente en el canal VIP.")
+    if schedule:
+        blocks.append("I usually go live Monday to Saturday: around 5:00 p.m. and again between 8:00 and 9:00 p.m., Colombia time. Some Saturdays there may be no broadcast."
+                      if en else "Normalmente hago los en vivos de lunes a sábado: alrededor de las 5:00 p. m. y otra sesión entre las 8:00 y las 9:00 p. m., hora Colombia. Algunos sábados puede no haber transmisión.")
+    if access:
+        blocks.append("I send public live notices through Telegram with the TikTok and YouTube links. For private VIP sessions, I share the Zoom meeting link beforehand in the VIP channel."
+                      if en else "Los avisos de los en vivos públicos llegan por Telegram con los enlaces a TikTok y YouTube. Para las sesiones privadas VIP, comparto previamente el enlace de Zoom en el canal VIP.")
+    elif platform:
+        blocks.append("Public live sessions take place on TikTok and YouTube; private VIP sessions take place on Zoom."
+                      if en else "Los en vivos públicos son por TikTok y YouTube; las sesiones privadas VIP son por Zoom.")
+    return "\n\n".join(blocks)
+
+
+def _completed_deposit_reply(question: str, chat_id: int, lang: str = "es") -> str:
+    """Acknowledge a report, never approve money, change levels or enroll anyone."""
+    t = _norm(question or "")
+    report = _is_deposit_report_intent(question)
+    activation = bool(re.fullmatch(r"[\s?¿!¡.,]*(?:activar (?:mi |el )?acceso|habilitar (?:mi |el )?acceso|activate (?:my )?access)[\s?¿!¡.,]*", t))
+    if not (report or activation) or _trading_loss_account_context(question):
+        return ""
+    if report and _pending_ai_question_tail(question):
+        return ""
+    review = _deposit_review_followup_reply(question if report else "Ya deposité", chat_id, lang)
+    if review:
+        return review
+    # Existing active-member/additional-deposit/Prestige policies stay in control.
+    if get_user_stage(chat_id) == STAGE_DEPOSITED:
+        return ""
+    if _has_validated_trading_id_for_deposit(chat_id):
+        return ("Received ✅ Send me your deposit proof here (a photo or screenshot) so I can review it and confirm your access."
+                if lang == "en" else "Recibido ✅ Envíame aquí el comprobante de tu depósito (foto o captura) para revisarlo y confirmar tu acceso.")
+    if activation and not report:
+        return ""
+    if _has_pending_id_review(chat_id):
+        return ("I received your deposit notice. Your trading account ID is still pending validation; I must complete that review before confirming access."
+                if lang == "en" else "Recibí tu aviso de depósito. Tu ID de trading sigue pendiente de validación; primero debo completar esa revisión para confirmar el acceso.")
+    return ("I received your deposit notice. I still need to verify your trading account ID; send it here so I can review the account before confirming access."
+            if lang == "en" else "Recibí tu aviso de depósito. Todavía necesito verificar el ID de tu cuenta de trading; envíamelo por aquí para revisar la cuenta antes de confirmar el acceso.")
+
+
 def _ai_delivery_text(answer: str, question: str, chat_id: int, lang: str = "es", offer_promo: bool = True) -> str:
     """Final read-only reply/CTA policy; does not enroll or change any account."""
     waiting_ack = _manual_wait_ack_reply(question, chat_id, lang)
@@ -6928,6 +7003,15 @@ def _ai_delivery_text(answer: str, question: str, chat_id: int, lang: str = "es"
     bonus_reply = _broker_bonus_lookup_reply(question, lang) if offer_promo else ""
     if bonus_reply:
         return bonus_reply
+    operational = _completed_deposit_reply(question, chat_id, lang)
+    if operational:
+        return operational
+    live_reply = _live_information_reply(question, chat_id, lang)
+    if live_reply:
+        return live_reply
+    id_reply = _id_validation_guidance(question, chat_id, lang)
+    if id_reply:
+        return id_reply
     value = (answer or "").strip()
     value = value.replace(TELEGRAPH_LEVELS_URL, _levels_url(lang)).replace(TELEGRAPH_LEVELS_URL_EN, _levels_url(lang))
     value = re.sub(r"\b(?:a|to) Johanna\b", "to me" if lang == "en" else "a mí", value, flags=re.I)
@@ -6935,7 +7019,7 @@ def _ai_delivery_text(answer: str, question: str, chat_id: int, lang: str = "es"
                    "I must review and confirm" if lang == "en" else "debo revisar y confirmar", value, flags=re.I)
     # Look at the actual final access explanation as well as the user's wording.
     # This catches model answers that identify the minimum despite unfamiliar phrasing.
-    amount_context = not panel_marketing.is_question(question) and not _broker_bonus_mention(question) and not _deposit_review_followup_query(question) and (_ai_access_amount_query(question) or bool(
+    amount_context = not _is_deposit_report_intent(question) and not panel_marketing.is_question(question) and not _broker_bonus_mention(question) and not _deposit_review_followup_query(question) and (_ai_access_amount_query(question) or bool(
         re.search(r"\b50\b", value) and "premium" in _norm(value)
         and re.search(r"minim|recomiend|recommend", _norm(value))))
     if amount_context and offer_promo and not value.lstrip().startswith("[[PERSONAL_CHAT]]"):
@@ -6949,7 +7033,7 @@ def _ai_delivery_text(answer: str, question: str, chat_id: int, lang: str = "es"
     value = re.sub(r"\b(?:a|to) Johanna\b", "to me" if lang == "en" else "a mí", value, flags=re.I)
     value = re.sub(r"\bJohanna (?:debe revisar y confirmar|must review and confirm)\b",
                    "I must review and confirm" if lang == "en" else "debo revisar y confirmar", value, flags=re.I)
-    return _neutralize_ai_gender(_clarify_free_community(value, lang), lang)
+    return _trim_generic_ai_closer(_neutralize_ai_gender(_clarify_free_community(value, lang), lang), lang)
 
 
 def _clarify_free_community(answer: str, lang: str = "es") -> str:
@@ -7045,6 +7129,11 @@ def ai_context_keyboard(question: str, lang: str = "es", chat_id: int = None):
         return None
     if _broker_bonus_only_query(question):
         return None
+    if chat_id is not None and _completed_deposit_reply(question, chat_id, lang):
+        review = _pending_deposit_review_context(chat_id)
+        return _broker_selection_keyboard("deposit", lang) if review and not review.get("broker") else None
+    if _live_information_reply(question, chat_id, lang):
+        return live_keyboard(lang, chat_id)
     if panel_marketing.is_question(question):
         return InlineKeyboardMarkup([[InlineKeyboardButton(panel_marketing.label(lang), url=panel_marketing.INFO_URLS["en" if lang == "en" else "es"])]])
     if _premium100_question(question) or _ai_entry_promo_available(question, chat_id):
@@ -12305,7 +12394,7 @@ LIVES
 - Los lives públicos suelen realizarse de lunes a sábado.
 - Normalmente hay una sesión alrededor de las 5:00 p. m. hora Colombia y una sesión nocturna que puede variar entre 8:00 p. m., 8:30 p. m. o 9:00 p. m.
 - Algunos sábados puede no haber transmisión.
-- Las sesiones privadas VIP se anuncian previamente dentro del canal VIP.
+- Los en vivos públicos son por TikTok y YouTube. Las sesiones privadas VIP son por Zoom; anuncio el horario y el enlace de la sala previamente en el canal VIP. Telegram distribuye los avisos/enlaces, no es la plataforma de transmisión de esas sesiones.
 
 ACCESOS VIP EN TELEGRAM
 - Si Telegram muestra "demasiados intentos" durante solicitudes/ingresos a canales VIP, interprétalo como un límite temporal de Telegram. Los accesos ya confirmados no se pierden.
@@ -13077,6 +13166,11 @@ def _is_live_info_query(texto: str) -> bool:
     if not t:
         return False
 
+    live_reference = bool(re.search(r"\blives?\b|en vivo|directo|transmi|trasmi|\bzoom\b", t))
+    request = bool(re.search(r"cuando|que hora|horari|que dia|donde|que medio|plataforma|como (?:entro|entrar|ver|me uno)|quisiera entrar|quiero entrar|what time|when|where|platform|how.+(?:join|watch)", t))
+    if live_reference and request:
+        return True
+
     # Mensajes muy cortos que claramente funcionan como solicitud de información.
     if t in {
         "live", "live?", "en vivo", "en vivo?", "directo", "directo?",
@@ -13272,17 +13366,17 @@ def _is_deposit_report_intent(texto: str) -> bool:
         return False
 
     completed_patterns = (
-        r"\b(?:hice|hise|ise|hicimos|realice|realize|realizamos|efectue|efectuamos|complete|completamos)\b.{0,40}\b(?:deposito|pago)\b",
+        r"\b(?:hice|hise|ise|hicimos|realice|realize|realizamos|efectue|efectuamos|complete|completamos)\b.{0,40}\b(?:deposito|pago|transferencia)\b",
         r"\b(?:deposite|depositamos|redeposite)\b",
         r"\bdepositado\b",
         r"\b(?:volvi|volvimos)\s+a\s+(?:depositar|hacer\s+(?:un\s+)?deposito)\b",
         r"\b(?:acabo|acabamos|termine|terminamos)\s+de\s+(?:depositar|(?:hacer|realizar|efectuar)\s+(?:(?:otro|un|nuevo|el|mi)\s+)*deposito)\b",
         # Status belongs to the deposit even if the amount sits between them.
-        r"\b(?:deposito|pago)\b.{0,60}?\b(?:listo|hecho|realizado|efectuado|completado|exitoso|enviado|aprobado)\b",
+        r"\b(?:deposito|pago|transferencia)\b.{0,60}?\b(?:listo|hecho|realizad[oa]|efectuad[oa]|completad[oa]|exitos[oa]|enviad[oa]|aprobad[oa])\b",
         r"\b(?:listo|hecho|realizado|efectuado|completado)\s*[,!:.-]?\s+(?:(?:el|mi|primer|otro|nuevo|segundo|tercer)\s+)*deposito\b",
         r"\bya\s+(?:(?:esta|quedo)\s+(?:(?:listo|hecho|realizado)\s+)?)?(?:el|mi)\s+deposito\b",
         r"\b(?:pague|pago\s+hecho)\b",
-        r"\bdeposited\b|\b(?:made|completed|finished)\b.{0,30}\b(?:deposit|payment)\b",
+        r"\bdeposited\b|\b(?:made|completed|finished)\b.{0,30}\b(?:deposit|payment|transfer)\b",
         r"\bdeposit\b.{0,50}?\b(?:done|made|completed|successful|sent|finished)\b",
         # Colloquial funding needs account context or an explicit money reference.
         r"\b(?:meti|metimos|ingrese|ingresamos|cargue|cargamos|recargue|recargamos|fondee|fondeamos|anadi|anadimos|agregue|agregamos|puse|pusimos|abone|abonamos|transferi|transferimos|envie|enviamos)\b.{0,100}",
@@ -14722,7 +14816,7 @@ def _append_personal_chat_button(reply_markup, lang: str = "es"):
 
 
 def _concise_ack_reply(lang: str = "es") -> str:
-    return "Perfecto 😊 Quedo pendiente. Cuando quieras continuar, escríbeme por aquí." if lang == "es" else "Perfect 😊 I’ll be here when you’re ready to continue."
+    return "Perfecto 😊" if lang == "es" else "Perfect 😊"
 
 
 def _balance_progress_reply(lang: str = "es") -> str:
@@ -14882,9 +14976,16 @@ def _trim_generic_ai_closer(answer: str, lang: str = "es") -> str:
     value = (answer or "").strip()
     if not value:
         return value
+    paragraphs = list(dict.fromkeys(p.strip() for p in re.split(r"\n\s*\n", value) if p.strip()))
+    value = "\n\n".join(paragraphs)
+    # A trailing invitation can be inside the same paragraph as the real answer.
+    trailing = (r"Si (?:necesitas|tienes|deseas|quieres) (?:m[aá]s (?:detalles|informaci[oó]n|ayuda)|(?:alguna |m[aá]s )?preguntas?|detalles)[^.!?\n]{0,220}(?:av[ií]same|preguntarme|d[ií]melo|ayudar[eé]|con gusto|aqu[ií] estoy)[.!?]?(?:\s*[😊🙂👇]+)?$"
+                if lang != "en" else
+                r"If you (?:need|have|want|would like) (?:more (?:details|information|help)|(?:any |more )?questions)[^.!?\n]{0,220}(?:let me know|ask me|happy to help|here to help)[.!?]?(?:\s*[😊🙂👇]+)?$")
+    value = re.sub(trailing, "", value, flags=re.I).rstrip()
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", value) if p.strip()]
-    if len(paragraphs) <= 1:
-        return value
+    if not paragraphs:
+        return (answer or "").strip()
     last = _norm(paragraphs[-1])
     if lang == "en":
         generic = (
@@ -15104,6 +15205,15 @@ async def openai_answer(question: str, chat_id: int, lang: str, stage: str, alre
     commitment = _deposit_commitment_reply(question, chat_id, lang)
     if commitment:
         return commitment
+    operational = _completed_deposit_reply(question, chat_id, lang)
+    if operational:
+        return operational
+    live_reply = _live_information_reply(question, chat_id, lang)
+    if live_reply:
+        return live_reply
+    id_reply = _id_validation_guidance(question, chat_id, lang)
+    if id_reply:
+        return id_reply
     clarification = _ai_brief_clarification(question, lang)
     if clarification:
         return clarification
@@ -15429,7 +15539,7 @@ REGLA CRÍTICA DE IDIOMA — ESPAÑOL:
         registration_topic = "registration" in planner_intents or account_topic or next_step_topic or any(x in scope_norm for x in ("registrarme", "registro", "enlace", "validar id", "id de binomo", "id de stockity"))
         broker_topic = "broker_upgrade" in planner_intents or any(x in scope_norm for x in ("upgrade", "subir de nivel", "otro deposito", "depositos acumul", "mismo broker", "dos brokers"))
         bonus_topic = bool(explicit_bonus)
-        live_topic = "live_schedule" in planner_intents or any(x in q_norm for x in ("horario del live", "cuando es el live", "a que hora el live", "tiktok live", "youtube live"))
+        live_topic = _is_live_info_query(question) or bool(_live_information_reply(question, chat_id, lang)) or "live_schedule" in planner_intents or any(x in q_norm for x in ("horario del live", "cuando es el live", "a que hora el live", "tiktok live", "youtube live"))
         vip_access_topic = "vip_access" in planner_intents or any(x in scope_norm for x in ("acceso vip", "canal vip", "demasiados intentos", "solicitud de acceso", "entrar al canal"))
         personal_topic = "personal_review" in planner_intents or any(x in scope_norm for x in ("gestion de cuenta", "gestion de capital", "plataforma no disponible", "restriccion por pais"))
 
@@ -15694,6 +15804,9 @@ OBJETIVO PRINCIPAL
 - Evita preámbulos que solo repiten la pregunta (por ejemplo, "la diferencia principal radica en...") cuando puedes ir directamente a la diferencia. Evita también frases de relleno/evaluación sin información nueva como "ambas opciones son excelentes", "esto te ofrece muchas oportunidades", "esto te permite tener un control total", "te va a encantar", "aprovechando al máximo tu tiempo", "es una gran opción" o equivalentes.
 - En comparaciones, explica directamente la diferencia concreta entre A y B en uno o dos bloques breves; no añadas una conclusión genérica si la comparación ya quedó clara.
 - ORDEN DE DECISIÓN OBLIGATORIO: 1) ESTADO OPERATIVO REAL del usuario, 2) intención completa del mensaje pendiente, 3) conocimiento oficial relevante. No inviertas ese orden. El estado determina qué paso corresponde; las palabras sueltas no.
+- CONTINUIDAD Y PROPORCIÓN: contesta primero la duda concreta del último mensaje. Si pide horario, plataforma o ubicación de un enlace, da el dato disponible directamente; no le pidas que vuelva a preguntar por ese mismo dato. Una consulta simple suele necesitar 1–3 frases, sin una introducción que repita su pregunta ni un cierre genérico.
+- No repitas la explicación comercial, mínimos, gratuidad o registro en cada turno. Una vez explicado, continúa desde la acción/estado real. Si informa que ya hizo un depósito o transferencia, pide el comprobante si falta; si ya consta recibido y pendiente, confirma la revisión sin pedirlo otra vez. No vuelvas a invitar a realizar ese depósito ni presentes el aviso como una consulta de precios.
+- EN VIVOS: TikTok y YouTube para sesiones públicas; Zoom para sesiones privadas VIP. El enlace de Zoom y su horario se anuncian previamente en el canal VIP. Telegram entrega los avisos y enlaces. No inventes salas, invitaciones ni una transmisión dentro de Telegram.
 - FILTRO DE RELEVANCIA: antes de redactar, separa cada duda pendiente, identifica su categoría (formación/cursos, señales, bots, niveles, registro, depósito, promos, horarios, acceso, etc.) y responde SOLO con los hechos necesarios para ESA duda.
 - HISTORIAL NO AUTORITATIVO: una respuesta IA/BOT anterior puede estar equivocada o pertenecer a otro tema. Úsala solo para continuidad conversacional; los hechos válidos vienen del ESTADO OPERATIVO REAL + CONOCIMIENTO OFICIAL + PRIORIDAD DE DECISIÓN ACTUAL.
 - PROMOCIONES CERRADAS POR DEFECTO: si la prioridad actual dice que promociones están bloqueadas, está PROHIBIDO mencionar bonos, códigos, 70%, 100%, volumen o retiro por bono aunque aparezcan en el historial o en ejemplos antiguos.
@@ -17369,7 +17482,7 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if intent in ("WHERE_SEND_ID", "LIVE", "ID"):
-        msg = _immediate_block(intent, lang)
+        msg = (_live_information_reply(texto, chat_id, lang) or _immediate_block(intent, lang)) if intent == "LIVE" else _immediate_block(intent, lang)
         if msg:
             keyboard = live_keyboard(lang, chat_id) if intent == "LIVE" else None
             await _send_user_blocks(update, msg, reply_markup=keyboard)
