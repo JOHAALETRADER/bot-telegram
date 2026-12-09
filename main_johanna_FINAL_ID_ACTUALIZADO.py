@@ -6665,8 +6665,7 @@ def _deposit_review_followup_query(question: str) -> bool:
         return False
     if _is_deposit_report_intent(question):
         return True
-    if _is_short_acknowledgement(question):
-        return True
+    # An acknowledgement on its own does not refer to a pending deposit.
     waiting = bool(re.search(r"espera|esperando|pendiente|aguard|waiting|await|pending", t)
                    and re.search(r"confirm|valid|revis|acceso|entrar|ingres|senal|signal|access|approv|review", t))
     paid = bool(re.search(r"\b(?:ya (?:realice|hice|pague|deposite|envie|mande)|i (?:already )?(?:paid|deposited|sent|made)|i have (?:paid|deposited|sent))\b", t)
@@ -16982,11 +16981,7 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     review_reply = _deposit_review_followup_reply(texto, chat_id, lang)
     if review_reply:
-        if _is_short_acknowledgement(texto):
-            await update.message.reply_text(review_reply, reply_markup=ai_context_keyboard(texto, lang, chat_id))
-            await send_admin_auto_log(context, update, "DEPOSIT_REVIEW_ACK", review_reply)
-        else:
-            schedule_ai_reply(update, context, texto)
+        schedule_ai_reply(update, context, texto)
         return
 
     copied_live_answer = _copied_live_notice_answer(texto, lang)
