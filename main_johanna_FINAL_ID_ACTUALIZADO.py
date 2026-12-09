@@ -61,7 +61,7 @@ DASHBOARD_URL = (
     or "https://johaale-tracking-production.up.railway.app/dashboard"
 ).strip()
 
-BOT_VERSION = "v7.11.25-20261201-CONTEXTUAL-REPLIES"
+BOT_VERSION = "v7.11.26-20261209-AUTO-REPLY-DELETE"
 # v7.11.03: añade únicamente botones administrativos VALIDAR ID / ID ERRADO / GESTIONAR al aviso PREMIUM100_ID_PENDING. Reutiliza los callbacks Stockity ya existentes y no altera lógica de promoción, cupos, reservas, depósitos, niveles, VIP, tracking, IA, campañas ni reportes.
 # v7.11.02: corrige de forma aislada la atribución Meta/ADS del canal: reconoce SOURCE-ADS en ChatJoinRequest aunque Telegram omita username del canal, fija ADS antes de aprobar para evitar carrera con ChatMemberUpdated y conserva ADS al enviar el alta al tracking. No altera PREMIUM100, niveles, depósitos, VIP, IA, campañas ni reportes.
 # v7.11.01: muestra el tiempo REAL restante de la reserva PREMIUM100 al volver a entrar o pulsar de nuevo; salir/reentrar nunca reinicia los 90 min. Conserva intacta toda la lógica v7.11.00.
@@ -129,7 +129,7 @@ def _is_private_user_id(value) -> bool:
         return False
 
 
-async def send_admin_auto_log(context: ContextTypes.DEFAULT_TYPE, update: Update, intent: str, respuesta: str):
+async def send_admin_auto_log(context: ContextTypes.DEFAULT_TYPE, update: Update, intent: str, respuesta: str, *, sent_messages=()):
     """Envía al ADMIN la pregunta + la respuesta exacta (texto plano, sin Markdown)."""
     try:
         chat_id = update.effective_chat.id
@@ -160,6 +160,18 @@ async def send_admin_auto_log(context: ContextTypes.DEFAULT_TYPE, update: Update
                 [InlineKeyboardButton("❌ ID ERRADO · STOCKITY", callback_data=f"admin_broker_reject:{chat_id}:STOCKITY")],
                 [InlineKeyboardButton("👤 GESTIONAR USUARIO", callback_data=f"admin_user_open:{chat_id}")],
             ])
+
+        if update.effective_chat.type == "private" and chat_id != ADMIN_ID:
+            rows = list(admin_reply_markup.inline_keyboard) if admin_reply_markup else []
+            targets = [sent.message_id for sent in sent_messages or ()
+                       if sent and sent.chat_id == chat_id and sent.message_id > 0]
+            for index, message_id in enumerate(targets, start=1):
+                label = "🗑️ Eliminar respuesta del usuario"
+                if len(targets) > 1:
+                    label += f" ({index}/{len(targets)})"
+                rows.append([InlineKeyboardButton(label, callback_data=f"auto_reply_delete:ask:{chat_id}:{message_id}")])
+            if rows:
+                admin_reply_markup = InlineKeyboardMarkup(rows)
 
         await context.bot.send_message(
             chat_id=ADMIN_ID,
@@ -8842,6 +8854,51 @@ async def _start_admin_broker_deposit(context: ContextTypes.DEFAULT_TYPE, chat_i
     )
 
 
+async def auto_reply_delete_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if (not query or query.from_user.id != ADMIN_ID or not query.message
+            or query.message.chat_id != ADMIN_ID):
+        return
+
+    data = query.data or ""
+    match = re.fullmatch(r"auto_reply_delete:(ask|confirm|cancel):([1-9][0-9]*):([1-9][0-9]*)", data)
+    if not match:
+        return
+    action, chat_id, message_id = match.groups()
+    markup = query.message.reply_markup
+    rows = list(markup.inline_keyboard) if markup else []
+    index = next((i for i, row in enumerate(rows)
+                  if any(button.callback_data == data for button in row)), None)
+    if index is None:
+        await query.answer("Esta acción ya no está disponible.", show_alert=True)
+        return
+
+    target = f"{chat_id}:{message_id}"
+    if action == "ask":
+        rows[index] = [
+            InlineKeyboardButton("Sí, eliminar", callback_data=f"auto_reply_delete:confirm:{target}"),
+            InlineKeyboardButton("Cancelar", callback_data=f"auto_reply_delete:cancel:{target}"),
+        ]
+        await query.answer("Confirma si quieres borrar esta respuesta del chat del usuario.")
+    elif action == "cancel":
+        rows[index] = [InlineKeyboardButton("🗑️ Eliminar respuesta del usuario", callback_data=f"auto_reply_delete:ask:{target}")]
+        await query.answer("Cancelado.")
+    else:
+        try:
+            deleted = await context.bot.delete_message(chat_id=int(chat_id), message_id=int(message_id))
+        except Exception as exc:
+            logging.info("No se pudo eliminar la respuesta automática %s/%s: %s",
+                         chat_id, message_id, type(exc).__name__)
+            deleted = False
+        if not deleted:
+            await query.answer("Telegram no permitió el borrado. Puede que el mensaje ya no exista o hayan pasado 48 horas.", show_alert=True)
+            return
+        rows.pop(index)
+        await query.answer("Respuesta eliminada del chat del usuario.", show_alert=True)
+
+    await query.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup(rows) if rows else None)
+
+
 async def admin_broker_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     if not q or not update.effective_user or update.effective_user.id != ADMIN_ID:
@@ -10496,8 +10553,8 @@ async def _direct_id_receive(update, context) -> bool:
     if _premium100_attach_stockity_id(chat_id, trading_id):
         msg = ("✅ Your Stockity ID was received for the Premium USD 100 promotion and is pending validation. Do not deposit until I confirm validation." if lang == "en" else
                "✅ Tu ID de Stockity fue recibido para la promoción Premium USD 100 y quedó pendiente de validación. No deposites hasta que confirme su validación.")
-        await update.effective_message.reply_text(msg)
-        await send_admin_auto_log(context, update, "PREMIUM100_ID_PENDING", msg)
+        sent_reply = await update.effective_message.reply_text(msg)
+        await send_admin_auto_log(context, update, "PREMIUM100_ID_PENDING", msg, sent_messages=(sent_reply,))
         return True
     # Adapt the real user's message and prior broker choice to the existing ID callback.
     # This callback only records a pending ID and displays the same admin review buttons;
@@ -11323,8 +11380,8 @@ async def botones(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "📌 Open your Stockity, Binomo or Exnova profile, copy the ID and paste it here 👇"
             )
         )
-        await q.message.reply_text(msg, parse_mode=ParseMode.MARKDOWN)
-        await send_admin_auto_log(context, update, "IMG_IS_ID", msg)
+        sent_reply = await q.message.reply_text(msg, parse_mode=ParseMode.MARKDOWN)
+        await send_admin_auto_log(context, update, "IMG_IS_ID", msg, sent_messages=(sent_reply,))
         return
 
     if q.data and q.data.startswith("IMG_IS_DEP|"):
@@ -11359,8 +11416,8 @@ async def botones(update: Update, context: ContextTypes.DEFAULT_TYPE):
             else:
                 _broker_flow_set(chat_id, pending_deposit_broker="")
                 msg = "✅ Recibido. Elige el broker al que corresponde este depósito:" if lang == "es" else "✅ Received. Choose the broker this deposit belongs to:"
-                await q.message.reply_text(msg, reply_markup=_broker_selection_keyboard("deposit", lang))
-            await send_admin_auto_log(context, update, "AUTO_IMG_DEPOSIT_VALIDATING", msg)
+                sent_reply = await q.message.reply_text(msg, reply_markup=_broker_selection_keyboard("deposit", lang))
+            await send_admin_auto_log(context, update, "AUTO_IMG_DEPOSIT_VALIDATING", msg, sent_messages=(sent_reply,))
             await context.bot.send_message(
                 chat_id=ADMIN_ID,
                 text=f"💰 COMPROBANTE CONFIRMADO POR EL USUARIO\nUsuario ID: {chat_id}\nPendiente de revisión manual; todavía no se validó ningún monto.",
@@ -11372,8 +11429,8 @@ async def botones(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if lang == "es" else
             "✅ I received your proof. I first need to validate the ID of the account it belongs to; the deposit is not being validated yet. Send your ID as text if you haven't already."
         )
-        await q.message.reply_text(msg)
-        await send_admin_auto_log(context, update, "AUTO_IMG_DEPOSIT_NEED_ID", msg)
+        sent_reply = await q.message.reply_text(msg)
+        await send_admin_auto_log(context, update, "AUTO_IMG_DEPOSIT_NEED_ID", msg, sent_messages=(sent_reply,))
         return
 
     if q.data and q.data.startswith("IMG_IS_OTHER|"):
@@ -11388,8 +11445,8 @@ async def botones(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "Tell me exactly what you need help with (bonus, withdrawals, ID or schedules) and write it below 👇"
             )
         )
-        await q.message.reply_text(msg, reply_markup=support_keyboard(lang, chat_id))
-        await send_admin_auto_log(context, update, "IMG_IS_OTHER", msg)
+        sent_reply = await q.message.reply_text(msg, reply_markup=support_keyboard(lang, chat_id))
+        await send_admin_auto_log(context, update, "IMG_IS_OTHER", msg, sent_messages=(sent_reply,))
         return
 
     # --- Confirmación de depósito desde botones (tanto del precheck como del flujo POST) ---
@@ -11418,8 +11475,8 @@ async def botones(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "Before I review the deposit, I need to confirm one thing: have you already validated your trading-account ID with me? If not, send me your Binomo, Stockity or Exnova ID first so I can validate it. If it has already been validated with me, then send me your deposit proof."
             )
             context.user_data.pop("awaiting_deposit_proof", None)
-        await q.message.reply_text(msg)
-        await send_admin_auto_log(context, update, "AUTO_DEPOSIT_CONFIRM_BTN", msg)
+        sent_reply = await q.message.reply_text(msg)
+        await send_admin_auto_log(context, update, "AUTO_DEPOSIT_CONFIRM_BTN", msg, sent_messages=(sent_reply,))
         return
 
     if q.data and (q.data.startswith("DEP_NO|") or q.data.startswith("dep_no:")):
@@ -11429,8 +11486,8 @@ async def botones(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "Perfect ✅\n\nTell me in a text message what you need me to review 👇"
         )
         context.user_data.pop("awaiting_deposit_proof", None)
-        await q.message.reply_text(msg, reply_markup=support_keyboard(lang, chat_id))
-        await send_admin_auto_log(context, update, "AUTO_DEP_NOT_RELATED_BTN", msg)
+        sent_reply = await q.message.reply_text(msg, reply_markup=support_keyboard(lang, chat_id))
+        await send_admin_auto_log(context, update, "AUTO_DEP_NOT_RELATED_BTN", msg, sent_messages=(sent_reply,))
         return
 
 
@@ -16645,12 +16702,15 @@ async def _send_user_blocks(update: Update, text_value: str, reply_markup=None):
         remaining = remaining[cut:].strip()
     if remaining:
         chunks.append(remaining)
+    sent_messages = []
     for idx, chunk in enumerate(chunks):
-        await update.effective_message.reply_text(
+        sent = await update.effective_message.reply_text(
             chunk,
             reply_markup=reply_markup if idx == len(chunks) - 1 else None,
             disable_web_page_preview=True,
         )
+        sent_messages.append(sent)
+    return sent_messages
 
 
 async def _handle_multi_question(update: Update, context: ContextTypes.DEFAULT_TYPE, texto: str, lang: str, intents, unknown_parts):
@@ -16668,8 +16728,8 @@ async def _handle_multi_question(update: Update, context: ContextTypes.DEFAULT_T
     for sensitive_intent in ("GESTION_CAPITAL", "CUENTA_PERSONAL", "VPN", "PAIS"):
         if sensitive_intent in effective_intents:
             msg = _immediate_block(sensitive_intent, lang)
-            await update.effective_message.reply_text(msg, reply_markup=personal_chat_keyboard(lang))
-            await send_admin_auto_log(context, update, sensitive_intent, msg)
+            sent_reply = await update.effective_message.reply_text(msg, reply_markup=personal_chat_keyboard(lang))
+            await send_admin_auto_log(context, update, sensitive_intent, msg, sent_messages=(sent_reply,))
             return True
 
     if "ID_SUBMIT" in effective_intents:
@@ -16867,8 +16927,8 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 if lang == "es" else
                 "🏆 You are already Prestige, the highest level in my community. I do not need to validate your ID again or review this image for an upgrade. Tell me what you need to check or manage with this screenshot and I’ll respond accordingly. 😊"
             )
-            await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)))
-            await send_admin_auto_log(context, update, "PRESTIGE_IMAGE_CONTEXT_REQUIRED", qtxt)
+            sent_reply = await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)))
+            await send_admin_auto_log(context, update, "PRESTIGE_IMAGE_CONTEXT_REQUIRED", qtxt, sent_messages=(sent_reply,))
             return
         if current_stage in (STAGE_POST, STAGE_DEPOSITED):
             promo_part = _premium100_participant(chat_id)
@@ -16883,8 +16943,8 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
                             qtxt = "⏸ La promoción Premium USD 100 está pausada para nuevas asignaciones. No voy a procesar esta imagen como activación promocional automática hasta que la promoción vuelva a estar activa."
                         else:
                             qtxt = "⚠️ No pude asegurar tu cupo promocional. No realizaré una activación automática con esta imagen; escríbeme aquí para revisar el caso."
-                        await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)), reply_markup=support_keyboard(lang, chat_id))
-                        await send_admin_auto_log(context, update, "PREMIUM100_PROOF_NOT_CLAIMED", qtxt)
+                        sent_reply = await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)), reply_markup=support_keyboard(lang, chat_id))
+                        await send_admin_auto_log(context, update, "PREMIUM100_PROOF_NOT_CLAIMED", qtxt, sent_messages=(sent_reply,))
                         return
                     _prune_pending_ai_after_operation(context, chat_id, ["DEPOSITO"], reason="comprobante PREMIUM100 recibido")
                     _log_event(chat_id, "DEPOSIT_REVIEW_PROOF", json.dumps({"file_id": update.message.photo[-1].file_id, "message_id": update.message.message_id, "telegram_id": chat_id, "promo": "PREMIUM100"}))
@@ -16892,8 +16952,8 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     _tracking_fire_event(chat_id, "DEPOSIT_REPORTED", caption or "PHOTO_PROOF_PREMIUM100")
                     _broker_flow_set(chat_id, pending_deposit_broker=BROKER_STOCKITY)
                     qtxt = "✅ Comprobante recibido. Tu cupo Premium USD 100 queda protegido mientras reviso el depósito de Stockity. Te confirmaré por este chat cuando quede validado."
-                    await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)))
-                    await send_admin_auto_log(context, update, "PREMIUM100_PROOF_PENDING", qtxt)
+                    sent_reply = await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)))
+                    await send_admin_auto_log(context, update, "PREMIUM100_PROOF_PENDING", qtxt, sent_messages=(sent_reply,))
                     await context.bot.send_message(
                         chat_id=ADMIN_ID,
                         text=f"🔥 PREMIUM USD 100 · COMPROBANTE RECIBIDO\nUsuario ID: {chat_id}\nCupo protegido hasta revisión manual. Validar monto real en Stockity.",
@@ -16916,7 +16976,7 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     if lang == "es" else
                     f"✅ I already received this {_broker_label(known_broker)} proof and it is still pending my review. You do not need to send it again; I will let you know once the deposit is validated."
                 )
-                await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)))
+                sent_reply = await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)))
                 log_intent = "DEPOSIT_PROOF_DUPLICATE_PENDING"
             elif len(brokers) > 1:
                 _broker_flow_set(chat_id, pending_deposit_broker="")
@@ -16925,7 +16985,7 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     if lang == "es" else
                     "✅ Received. To review this deposit correctly, tell me which account it belongs to. Choose the broker:"
                 )
-                await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)), reply_markup=_broker_selection_keyboard("deposit", lang))
+                sent_reply = await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)), reply_markup=_broker_selection_keyboard("deposit", lang))
                 log_intent = "DEPOSIT_PROOF_BROKER_REQUIRED"
             elif len(brokers) == 1:
                 _broker_flow_set(chat_id, pending_deposit_broker=brokers[0])
@@ -16934,7 +16994,7 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     if lang == "es" else
                     f"✅ Received. I’m reviewing your {_broker_label(brokers[0])} deposit. I’ll confirm here once it is validated."
                 )
-                await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)))
+                sent_reply = await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)))
                 log_intent = f"DEPOSIT_PROOF_{brokers[0]}"
             else:
                 # Usuario de una versión anterior: antes de sumar cualquier depósito
@@ -16945,9 +17005,9 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     if lang == "es" else
                     "✅ Received. To keep your deposits separated correctly, I need to identify the broker for this account. Choose BINOMO or STOCKITY:"
                 )
-                await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)), reply_markup=_broker_selection_keyboard("deposit", lang))
+                sent_reply = await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)), reply_markup=_broker_selection_keyboard("deposit", lang))
                 log_intent = "DEPOSIT_PROOF_LEGACY_BROKER_REQUIRED"
-            await send_admin_auto_log(context, update, log_intent, qtxt)
+            await send_admin_auto_log(context, update, log_intent, qtxt, sent_messages=(sent_reply,))
             return
 
         if not caption:
@@ -16965,7 +17025,7 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ])
             prompt = await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)), reply_markup=kb)
             _log_event(chat_id, "ADMIN_REVIEW_IMAGE_PROMPT", json.dumps({"prompt_id": prompt.message_id, "file_id": update.message.photo[-1].file_id, "message_id": update.message.message_id}))
-            await send_admin_auto_log(context, update, "AUTO_IMAGE", qtxt)
+            await send_admin_auto_log(context, update, "AUTO_IMAGE", qtxt, sent_messages=(prompt,))
             return
 
     texto = update.message.text or update.message.caption or user_audio_transcript or ""
@@ -16975,8 +17035,8 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
     repeated_id_reply = _validated_id_repeat_reply(texto, chat_id, lang)
     if repeated_id_reply:
         _prune_pending_ai_after_operation(context, chat_id, ["ID_SUBMIT"], reason="ID ya validado reconocido")
-        await update.message.reply_text(repeated_id_reply)
-        await send_admin_auto_log(context, update, "VALIDATED_ID_ALREADY_RECORDED", repeated_id_reply)
+        sent_reply = await update.message.reply_text(repeated_id_reply)
+        await send_admin_auto_log(context, update, "VALIDATED_ID_ALREADY_RECORDED", repeated_id_reply, sent_messages=(sent_reply,))
         return
 
     review_reply = _deposit_review_followup_reply(texto, chat_id, lang)
@@ -16986,8 +17046,8 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     copied_live_answer = _copied_live_notice_answer(texto, lang)
     if copied_live_answer:
-        await update.message.reply_text(_premium100_localize(copied_live_answer, get_user_lang(chat_id)), reply_markup=live_broadcast_keyboard(user_chat=True, lang=lang, chat_id=chat_id))
-        await send_admin_auto_log(context, update, "COPIED_LIVE_NOTICE", copied_live_answer)
+        sent_reply = await update.message.reply_text(_premium100_localize(copied_live_answer, get_user_lang(chat_id)), reply_markup=live_broadcast_keyboard(user_chat=True, lang=lang, chat_id=chat_id))
+        await send_admin_auto_log(context, update, "COPIED_LIVE_NOTICE", copied_live_answer, sent_messages=(sent_reply,))
         return
 
     if _premium100_question(texto) and not _extract_candidate_trading_id(texto) and not _is_deposit_report_intent(texto):
@@ -17004,42 +17064,42 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if _is_short_acknowledgement(texto):
         msg = _concise_ack_reply(lang)
         kb = _append_personal_chat_button(None, lang) if _should_offer_personal_chat(chat_id, texto) else None
-        await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=kb)
-        await send_admin_auto_log(context, update, "AI_SHORT_ACK", msg)
+        sent_reply = await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=kb)
+        await send_admin_auto_log(context, update, "AI_SHORT_ACK", msg, sent_messages=(sent_reply,))
         return
 
     if _is_balance_progress_statement(texto):
         msg = _balance_progress_reply(lang)
         kb = _append_personal_chat_button(None, lang) if _should_offer_personal_chat(chat_id, texto) else None
-        await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=kb)
-        await send_admin_auto_log(context, update, "AI_BALANCE_PROGRESS", msg)
+        sent_reply = await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=kb)
+        await send_admin_auto_log(context, update, "AI_BALANCE_PROGRESS", msg, sent_messages=(sent_reply,))
         return
 
     if _emotional_trading_context(texto):
         msg = _emotional_trading_reply(lang)
         kb = _append_personal_chat_button(None, lang) if _should_offer_personal_chat(chat_id, texto) else None
-        await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=kb)
-        await send_admin_auto_log(context, update, "EMOTIONAL_TRADING_CONTEXT", msg)
+        sent_reply = await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=kb)
+        await send_admin_auto_log(context, update, "EMOTIONAL_TRADING_CONTEXT", msg, sent_messages=(sent_reply,))
         return
 
     if _multiple_personal_accounts_case(texto):
         msg = _multiple_accounts_reply(texto, lang)
-        await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=personal_chat_keyboard(lang))
-        await send_admin_auto_log(context, update, "MULTIPLE_PERSONAL_ACCOUNTS", msg)
+        sent_reply = await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=personal_chat_keyboard(lang))
+        await send_admin_auto_log(context, update, "MULTIPLE_PERSONAL_ACCOUNTS", msg, sent_messages=(sent_reply,))
         return
 
     if _risk_management_query(texto) and not any(x in _norm(texto) for x in ("gestion de capital", "gestionar capital", "gestion de cuenta", "gestionar mi cuenta", "manage my capital", "account management")):
         msg = _risk_management_reply(texto, lang)
         kb = support_keyboard(lang, chat_id) if _active_member_level(chat_id) != VIP_LEVEL_NONE else None
-        await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=kb)
-        await send_admin_auto_log(context, update, "RISK_MANAGEMENT_METHOD", msg)
+        sent_reply = await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=kb)
+        await send_admin_auto_log(context, update, "RISK_MANAGEMENT_METHOD", msg, sent_messages=(sent_reply,))
         return
 
     if _profit_target_query(texto) and not any(x in _norm(texto) for x in ("deposito", "depósito", "registro", "registr", "nivel", "premium", "prestige")):
         msg = _profit_target_reply(lang)
         kb = _append_personal_chat_button(None, lang) if _should_offer_personal_chat(chat_id, texto) else None
-        await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=kb)
-        await send_admin_auto_log(context, update, "DAILY_PROFIT_TARGET", msg)
+        sent_reply = await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=kb)
+        await send_admin_auto_log(context, update, "DAILY_PROFIT_TARGET", msg, sent_messages=(sent_reply,))
         return
 
     # Soporte operativo conocido: si Telegram limita varias incorporaciones
@@ -17061,17 +17121,17 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
             elif pause.get("due_at"):
                 _vip_schedule_resume(context, chat_id, pause["due_at"])
         msg = _vip_rate_limit_message(lang)
-        await update.message.reply_text(
+        sent_reply = await update.message.reply_text(
             _premium100_localize(msg, get_user_lang(chat_id)),
             reply_markup=_vip_pause_keyboard(lang) if pending else support_keyboard(lang, chat_id),
         )
-        await send_admin_auto_log(context, update, "VIP_TELEGRAM_RATE_LIMIT", msg)
+        await send_admin_auto_log(context, update, "VIP_TELEGRAM_RATE_LIMIT", msg, sent_messages=(sent_reply,))
         return
 
     publication = _premium_signal_publication_reply(texto, lang)
     if publication:
-        await update.message.reply_text(publication)
-        await send_admin_auto_log(context, update, "PREMIUM_SIGNAL_PUBLICATION", publication)
+        sent_reply = await update.message.reply_text(publication)
+        await send_admin_auto_log(context, update, "PREMIUM_SIGNAL_PUBLICATION", publication, sent_messages=(sent_reply,))
         return
 
     # v7.10.63 — CONSULTA DE UPGRADE BASADA EN DATOS PERSISTIDOS.
@@ -17121,8 +17181,8 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
             markup = ai_context_keyboard(texto + " upgrade", lang, chat_id)
         if _should_offer_personal_chat(chat_id, texto):
             markup = _append_personal_chat_button(markup, lang)
-        await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=markup)
-        await send_admin_auto_log(context, update, "UPGRADE_DEPOSIT_DATE", msg)
+        sent_reply = await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=markup)
+        await send_admin_auto_log(context, update, "UPGRADE_DEPOSIT_DATE", msg, sent_messages=(sent_reply,))
         return
 
     if upgrade_query and stage_for_upgrade == STAGE_DEPOSITED and level_for_upgrade != VIP_LEVEL_NONE:
@@ -17145,8 +17205,8 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     f"Your current level inside my JT TRADERS TEAMS community is {_vip_level_label(level_for_upgrade, lang)}, which is already above {_vip_level_label(explicit_target_for_upgrade, lang)}. Your level does not need to move down; if you want to advance, the next JT TRADERS TEAMS level is {_vip_level_label(_next_member_level(level_for_upgrade), lang)}."
                 )
             markup = ai_context_keyboard(texto, lang, chat_id)
-            await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=markup)
-            await send_admin_auto_log(context, update, "UPGRADE_TARGET_ALREADY_REACHED", msg)
+            sent_reply = await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=markup)
+            await send_admin_auto_log(context, update, "UPGRADE_TARGET_ALREADY_REACHED", msg, sent_messages=(sent_reply,))
             return
 
         if level_for_upgrade == VIP_LEVEL_PRESTIGE:
@@ -17158,8 +17218,8 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
             prestige_markup = ai_context_keyboard(texto, lang, chat_id)
             if _should_offer_personal_chat(chat_id, texto):
                 prestige_markup = _append_personal_chat_button(prestige_markup, lang)
-            await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=prestige_markup)
-            await send_admin_auto_log(context, update, "UPGRADE_STATUS_PRESTIGE", msg)
+            sent_reply = await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=prestige_markup)
+            await send_admin_auto_log(context, update, "UPGRADE_STATUS_PRESTIGE", msg, sent_messages=(sent_reply,))
             return
 
         target_level = _upgrade_target_for_question(texto, level_for_upgrade)
@@ -17229,8 +17289,8 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
             upgrade_markup = ai_context_keyboard(texto, lang, chat_id)
             if _should_offer_personal_chat(chat_id, texto):
                 upgrade_markup = _append_personal_chat_button(upgrade_markup, lang)
-            await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=upgrade_markup)
-            await send_admin_auto_log(context, update, "UPGRADE_STATUS_CALCULATED", msg)
+            sent_reply = await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=upgrade_markup)
+            await send_admin_auto_log(context, update, "UPGRADE_STATUS_CALCULATED", msg, sent_messages=(sent_reply,))
             return
         else:
             # Compatibilidad con cuentas antiguas: jamás pedir/revalidar el ID solo para calcular.
@@ -17247,8 +17307,8 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
             upgrade_markup = ai_context_keyboard(texto, lang, chat_id)
             if _should_offer_personal_chat(chat_id, texto):
                 upgrade_markup = _append_personal_chat_button(upgrade_markup, lang)
-            await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=upgrade_markup)
-            await send_admin_auto_log(context, update, "UPGRADE_STATUS_LEGACY", msg)
+            sent_reply = await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=upgrade_markup)
+            await send_admin_auto_log(context, update, "UPGRADE_STATUS_LEGACY", msg, sent_messages=(sent_reply,))
             return
 
     # Un número suelto de un miembro ACTIVO no reinicia validación de ID.
@@ -17279,8 +17339,8 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 if lang == "es" else
                 f"You already have a validated account and your level inside my JT TRADERS TEAMS community is {_vip_level_label(level_for_upgrade, lang)}. I will not send this number for validation automatically. If it is the ID of another account/broker you want to link, tell me which one; otherwise, tell me what you need to check with that number."
             )
-        await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)))
-        await send_admin_auto_log(context, update, "ACTIVE_MEMBER_ID_GUARD", msg)
+        sent_reply = await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)))
+        await send_admin_auto_log(context, update, "ACTIVE_MEMBER_ID_GUARD", msg, sent_messages=(sent_reply,))
         return
 
     intents, unknown_parts = _question_analysis(texto)
@@ -17293,8 +17353,8 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
     personal_intent = _personal_escalation_intent(texto)
     if personal_intent:
         msg = _immediate_block(personal_intent, lang)
-        await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=personal_chat_keyboard(lang))
-        await send_admin_auto_log(context, update, personal_intent, msg)
+        sent_reply = await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=personal_chat_keyboard(lang))
+        await send_admin_auto_log(context, update, personal_intent, msg, sent_messages=(sent_reply,))
         return
 
     if _trading_loss_account_context(texto):
@@ -17334,33 +17394,33 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
         intent = meaningful[0]
     if intent == "GREETING":
         msg = "¡Hola! 🤍 ¿En qué puedo ayudarte hoy?" if lang == "es" else "Hi! 🤍 How can I help you today?"
-        await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=support_keyboard(lang, chat_id))
-        await send_admin_auto_log(context, update, "AUTO_GREETING", msg)
+        sent_reply = await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=support_keyboard(lang, chat_id))
+        await send_admin_auto_log(context, update, "AUTO_GREETING", msg, sent_messages=(sent_reply,))
         return
 
     if intent == "YA_TENGO_CUENTA":
         _prune_pending_ai_after_operation(context, chat_id, ["YA_TENGO_CUENTA"], reason="cuenta antigua/vinculación atendida")
         msg = _existing_account_reply(texto, lang, chat_id)
-        await _send_user_blocks(update, msg)
-        await send_admin_auto_log(context, update, "YA_TENGO_CUENTA", msg)
+        sent_reply = await _send_user_blocks(update, msg)
+        await send_admin_auto_log(context, update, "YA_TENGO_CUENTA", msg, sent_messages=sent_reply)
         return
 
     if intent == "REGISTRO":
         msg = MENSAJE_REGISTRARME_ES if lang == "es" else MENSAJE_REGISTRARME_EN
-        await _send_user_blocks(update, msg)
-        await send_admin_auto_log(context, update, "REGISTRO", msg)
+        sent_reply = await _send_user_blocks(update, msg)
+        await send_admin_auto_log(context, update, "REGISTRO", msg, sent_messages=sent_reply)
         return
 
     if intent == "YA_REGISTRE":
         msg = _immediate_block("YA_REGISTRE", lang)
-        await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)))
-        await send_admin_auto_log(context, update, "AUTO_YA_REGISTRE", msg)
+        sent_reply = await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)))
+        await send_admin_auto_log(context, update, "AUTO_YA_REGISTRE", msg, sent_messages=(sent_reply,))
         return
 
     if intent == "DEP_LATER":
         msg = _immediate_block("DEP_LATER", lang)
-        await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=support_keyboard(lang, chat_id))
-        await send_admin_auto_log(context, update, "AUTO_DEPOSIT_LATER", msg)
+        sent_reply = await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)), reply_markup=support_keyboard(lang, chat_id))
+        await send_admin_auto_log(context, update, "AUTO_DEPOSIT_LATER", msg, sent_messages=(sent_reply,))
         return
 
     if intent == "MIN_50":
@@ -17412,8 +17472,8 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     if lang == "es" else
                     " After the ID is validated first and then the deposit is validated, I’ll enable the signal access included in your level."
                 )
-        await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)))
-        await send_admin_auto_log(context, update, "AUTO_DEPOSIT_CONFIRM", msg)
+        sent_reply = await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)))
+        await send_admin_auto_log(context, update, "AUTO_DEPOSIT_CONFIRM", msg, sent_messages=(sent_reply,))
         tail = _pending_ai_question_tail(texto)
         if tail:
             schedule_ai_reply(update, context, tail, answered_topics=["DEPOSITO"])
@@ -17448,26 +17508,26 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     if lang == "es" else
                     f"You already have a validated account and you are {_vip_level_label(active_level, lang)}. I will not send this ID for validation automatically. If it belongs to another account/broker you want to link, tell me which one."
                 )
-            await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)))
-            await send_admin_auto_log(context, update, "ACTIVE_MEMBER_ID_GUARD", msg)
+            sent_reply = await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)))
+            await send_admin_auto_log(context, update, "ACTIVE_MEMBER_ID_GUARD", msg, sent_messages=(sent_reply,))
             return
 
         _prune_pending_ai_after_operation(context, chat_id, ["ID_SUBMIT"], reason="ID reconocido inmediatamente")
         trading_id = _record_submitted_trading_id(chat_id, texto, context)
         if trading_id and _premium100_attach_stockity_id(chat_id, trading_id):
             msg = "✅ Tu ID de Stockity fue recibido para la promoción Premium USD 100 y quedó pendiente de validación. No realices ningún depósito hasta que yo te confirme la validación."
-            await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)))
-            await send_admin_auto_log(context, update, "PREMIUM100_ID_PENDING", msg)
+            sent_reply = await update.message.reply_text(_premium100_localize(msg, get_user_lang(chat_id)))
+            await send_admin_auto_log(context, update, "PREMIUM100_ID_PENDING", msg, sent_messages=(sent_reply,))
         else:
             msg = _id_pending_review_message(lang)
-            await update.message.reply_text(msg, reply_markup=_broker_selection_keyboard("id", lang))
-            await send_admin_auto_log(context, update, "ID_SUBMIT_PENDING_BROKER", msg)
+            sent_reply = await update.message.reply_text(msg, reply_markup=_broker_selection_keyboard("id", lang))
+            await send_admin_auto_log(context, update, "ID_SUBMIT_PENDING_BROKER", msg, sent_messages=(sent_reply,))
         return
 
     if intent in ("GESTION_CAPITAL", "CUENTA_PERSONAL", "VPN", "PAIS"):
         msg = _immediate_block(intent, lang)
-        await update.message.reply_text(msg, reply_markup=personal_chat_keyboard(lang))
-        await send_admin_auto_log(context, update, intent, msg)
+        sent_reply = await update.message.reply_text(msg, reply_markup=personal_chat_keyboard(lang))
+        await send_admin_auto_log(context, update, intent, msg, sent_messages=(sent_reply,))
         return
 
     if intent == "NEXT_STEP":
@@ -17480,15 +17540,15 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
         msg = (_live_information_reply(texto, chat_id, lang) or _immediate_block(intent, lang)) if intent == "LIVE" else _immediate_block(intent, lang)
         if msg:
             keyboard = live_keyboard(lang, chat_id) if intent == "LIVE" else None
-            await _send_user_blocks(update, msg, reply_markup=keyboard)
-            await send_admin_auto_log(context, update, intent, msg)
+            sent_reply = await _send_user_blocks(update, msg, reply_markup=keyboard)
+            await send_admin_auto_log(context, update, intent, msg, sent_messages=sent_reply)
             return
 
     if intent == "NIVELES":
         if _is_simple_levels_lookup(texto):
             msg = _immediate_block(intent, lang)
-            await _send_user_blocks(update, msg, reply_markup=levels_keyboard(lang, chat_id))
-            await send_admin_auto_log(context, update, intent, msg)
+            sent_reply = await _send_user_blocks(update, msg, reply_markup=levels_keyboard(lang, chat_id))
+            await send_admin_auto_log(context, update, intent, msg, sent_messages=sent_reply)
         else:
             schedule_ai_reply(update, context, texto)
         return
@@ -17502,8 +17562,8 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if intent == "BONO":
         if _is_simple_bonus_lookup(texto):
             msg = respuesta_bono_es() if lang == "es" else respuesta_bono_en()
-            await update.message.reply_text(msg)
-            await send_admin_auto_log(context, update, "BONO_ACTIVO", msg)
+            sent_reply = await update.message.reply_text(msg)
+            await send_admin_auto_log(context, update, "BONO_ACTIVO", msg, sent_messages=(sent_reply,))
         else:
             schedule_ai_reply(update, context, texto)
         return
@@ -19138,6 +19198,7 @@ if __name__ == "__main__":
 
     # Panel privado del ADMIN (antes de cualquier callback general).
     app.add_handler(CallbackQueryHandler(admin_panel_callback, pattern="^admin_panel_"))
+    app.add_handler(CallbackQueryHandler(auto_reply_delete_callback, pattern=r"^auto_reply_delete:"))
     app.add_handler(CallbackQueryHandler(admin_user_callback, pattern="^(?:admin_user_|admin_review_)"))
     app.add_handler(CallbackQueryHandler(registration_bridge_callback, pattern=r"^(?:registration_link_confirm|registration_pay_yes|registration_pay_no):[0-9a-f]{20}$"))
     app.add_handler(CallbackQueryHandler(panel_launch_review_callback, pattern=r"^panel_launch_(?:yes|no):[0-9a-f]{20}$"))
