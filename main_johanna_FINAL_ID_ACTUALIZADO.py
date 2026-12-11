@@ -11412,7 +11412,7 @@ async def botones(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     if lang == "es" else
                     f"✅ Received. I’m reviewing your {_broker_label(brokers[0])} deposit. I’ll confirm here once it is validated."
                 )
-                await q.message.reply_text(msg)
+                sent_reply = await q.message.reply_text(msg)
             else:
                 _broker_flow_set(chat_id, pending_deposit_broker="")
                 msg = "✅ Recibido. Elige el broker al que corresponde este depósito:" if lang == "es" else "✅ Received. Choose the broker this deposit belongs to:"
