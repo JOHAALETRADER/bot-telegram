@@ -6772,6 +6772,111 @@ def _deposit_review_followup_reply(question: str, chat_id: int, lang: str = "es"
             "Recibí tu comprobante. Para revisarlo falta identificar a qué broker corresponde. Selecciónalo abajo; no necesitas volver a enviar el comprobante.")
 
 
+async def _process_confirmed_deposit_photo(update, context, chat_id, lang, photo_info):
+    """Process the original image only after the sender selects deposit proof."""
+    from types import SimpleNamespace
+
+    message = update.effective_message
+    caption = "PHOTO_CONFIRMED_BY_USER"
+    photo = SimpleNamespace(**photo_info)
+    current_stage, _ = _repair_inconsistent_stage(chat_id)
+    current_level_for_photo = (_vip_get_state(chat_id, create=False) or {}).get("level") or VIP_LEVEL_NONE
+    if current_stage == STAGE_DEPOSITED and current_level_for_photo == VIP_LEVEL_PRESTIGE:
+        qtxt = (
+            "🏆 Ya estás en Prestige, el nivel más alto de mi comunidad. No necesito volver a validar tu ID ni revisar esta imagen para subir de nivel. Cuéntame qué necesitas consultar o gestionar con esta captura y te respondo según eso. 😊"
+            if lang == "es" else
+            "🏆 You are already Prestige, the highest level in my community. I do not need to validate your ID again or review this image for an upgrade. Tell me what you need to check or manage with this screenshot and I’ll respond accordingly. 😊"
+        )
+        sent_reply = await message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)))
+        await send_admin_auto_log(context, update, "PRESTIGE_IMAGE_CONTEXT_REQUIRED", qtxt, sent_messages=(sent_reply,))
+        return
+    if current_stage in (STAGE_POST, STAGE_DEPOSITED):
+        promo_part = _premium100_participant(chat_id)
+        if current_stage == STAGE_POST and promo_part and promo_part.get("status") in {"ID_VALIDATED", "RESERVED", "PROOF_PENDING"}:
+            stockity_state = _broker_get(chat_id, BROKER_STOCKITY, create=False) or {}
+            if stockity_state.get("id_validated"):
+                claim_ok, claim_reason, promo_counts = _premium100_claim_proof(chat_id)
+                if not claim_ok:
+                    if claim_reason == "SOLD_OUT":
+                        qtxt = "🔒 Los cupos Premium USD 100 ya fueron asignados antes de que tu comprobante quedara registrado. No voy a procesar esta imagen como activación promocional automática. Escríbeme aquí si necesitas que revise tu caso."
+                    elif claim_reason == "INACTIVE":
+                        qtxt = "⏸ La promoción Premium USD 100 está pausada para nuevas asignaciones. No voy a procesar esta imagen como activación promocional automática hasta que la promoción vuelva a estar activa."
+                    else:
+                        qtxt = "⚠️ No pude asegurar tu cupo promocional. No realizaré una activación automática con esta imagen; escríbeme aquí para revisar el caso."
+                    sent_reply = await message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)), reply_markup=support_keyboard(lang, chat_id))
+                    await send_admin_auto_log(context, update, "PREMIUM100_PROOF_NOT_CLAIMED", qtxt, sent_messages=(sent_reply,))
+                    return
+                _prune_pending_ai_after_operation(context, chat_id, ["DEPOSITO"], reason="comprobante PREMIUM100 recibido")
+                _log_event(chat_id, "DEPOSIT_REVIEW_PROOF", json.dumps({"file_id": photo_info["file_id"], "message_id": photo_info["message_id"], "telegram_id": chat_id, "promo": "PREMIUM100"}))
+                _log_event(chat_id, "DEPOSIT_REPORTED", caption or "PHOTO_PROOF_PREMIUM100")
+                _tracking_fire_event(chat_id, "DEPOSIT_REPORTED", caption or "PHOTO_PROOF_PREMIUM100")
+                _broker_flow_set(chat_id, pending_deposit_broker=BROKER_STOCKITY)
+                qtxt = "✅ Comprobante recibido. Tu cupo Premium USD 100 queda protegido mientras reviso el depósito de Stockity. Te confirmaré por este chat cuando quede validado."
+                sent_reply = await message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)))
+                await send_admin_auto_log(context, update, "PREMIUM100_PROOF_PENDING", qtxt, sent_messages=(sent_reply,))
+                await context.bot.send_message(
+                    chat_id=ADMIN_ID,
+                    text=f"🔥 PREMIUM USD 100 · COMPROBANTE RECIBIDO\nUsuario ID: {chat_id}\nCupo protegido hasta revisión manual. Validar monto real en Stockity.",
+                    reply_markup=admin_user_quick_keyboard(chat_id, "deposit_proof"),
+                )
+                return
+        _prune_pending_ai_after_operation(context, chat_id, ["DEPOSITO"], reason="comprobante de depósito recibido")
+        previous_proof = _admin_review_proof_info(chat_id)
+        repeated_proof = _same_pending_deposit_proof(previous_proof, photo)
+        brokers = _broker_validated_brokers(chat_id)
+        known_broker = _broker_flow_get(chat_id).get("pending_deposit_broker") if repeated_proof else ""
+        if not repeated_proof:
+            _log_event(chat_id, "DEPOSIT_REVIEW_PROOF", json.dumps({"file_id": photo_info["file_id"], "file_unique_id": getattr(photo, "file_unique_id", None), "message_id": photo_info["message_id"], "telegram_id": chat_id}))
+            _log_event(chat_id, "DEPOSIT_REPORTED", caption or "PHOTO_PROOF")
+            _tracking_fire_event(chat_id, "DEPOSIT_REPORTED", caption or "PHOTO_PROOF")
+        if repeated_proof and known_broker in brokers:
+            qtxt = (
+                f"✅ Ya recibí este comprobante de {_broker_label(known_broker)} y sigue pendiente de mi revisión. No necesitas reenviarlo; te avisaré cuando el depósito quede validado."
+                if lang == "es" else
+                f"✅ I already received this {_broker_label(known_broker)} proof and it is still pending my review. You do not need to send it again; I will let you know once the deposit is validated."
+            )
+            sent_reply = await message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)))
+            log_intent = "DEPOSIT_PROOF_DUPLICATE_PENDING"
+        elif len(brokers) > 1:
+            _broker_flow_set(chat_id, pending_deposit_broker="")
+            qtxt = (
+                "✅ Recibido. Para revisar correctamente este depósito necesito saber a cuál de tus cuentas corresponde. Elige el broker:"
+                if lang == "es" else
+                "✅ Received. To review this deposit correctly, tell me which account it belongs to. Choose the broker:"
+            )
+            sent_reply = await message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)), reply_markup=_broker_selection_keyboard("deposit", lang))
+            log_intent = "DEPOSIT_PROOF_BROKER_REQUIRED"
+        elif len(brokers) == 1:
+            _broker_flow_set(chat_id, pending_deposit_broker=brokers[0])
+            qtxt = (
+                f"✅ Recibido. Estoy revisando tu depósito de {_broker_label(brokers[0])}. Te confirmaré por este chat cuando quede validado."
+                if lang == "es" else
+                f"✅ Received. I’m reviewing your {_broker_label(brokers[0])} deposit. I’ll confirm here once it is validated."
+            )
+            sent_reply = await message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)))
+            log_intent = f"DEPOSIT_PROOF_{brokers[0]}"
+        else:
+            # Usuario de una versión anterior: antes de sumar cualquier depósito
+            # debe identificar a qué broker pertenece su cuenta validada.
+            _broker_flow_set(chat_id, pending_deposit_broker="")
+            qtxt = (
+                "✅ Recibido. Para separar correctamente tus depósitos necesito identificar el broker de esta cuenta. Elige BINOMO o STOCKITY:"
+                if lang == "es" else
+                "✅ Received. To keep your deposits separated correctly, I need to identify the broker for this account. Choose BINOMO or STOCKITY:"
+            )
+            sent_reply = await message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)), reply_markup=_broker_selection_keyboard("deposit", lang))
+            log_intent = "DEPOSIT_PROOF_LEGACY_BROKER_REQUIRED"
+        await send_admin_auto_log(context, update, log_intent, qtxt, sent_messages=(sent_reply,))
+        if not repeated_proof:
+            await context.bot.send_message(
+                chat_id=ADMIN_ID,
+                text=f"💰 COMPROBANTE CONFIRMADO POR EL USUARIO\nUsuario ID: {chat_id}\nPendiente de revisión manual.",
+                reply_markup=admin_user_quick_keyboard(chat_id, "deposit_proof"),
+            )
+        return
+
+
+
 def _same_pending_deposit_proof(proof: dict, photo) -> bool:
     unique = getattr(photo, "file_unique_id", None)
     if unique and proof.get("file_unique_id"):
@@ -11455,42 +11560,34 @@ async def botones(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if q.data and q.data.startswith("IMG_IS_DEP|"):
         stage_now, _ = _repair_inconsistent_stage(chat_id)
         if stage_now in (STAGE_POST, STAGE_DEPOSITED) and _strict_validated_id_state(chat_id):
+            if str(chat_id) != q.data.split("|", 1)[1]:
+                return
+            photo_info = None
             try:
                 with Session() as session:
-                    candidates = session.query(BotEvent.detail).filter(BotEvent.telegram_id == str(chat_id), BotEvent.event_type == "ADMIN_REVIEW_IMAGE_PROMPT").order_by(BotEvent.created_at.desc(), BotEvent.id.desc()).all()
+                    candidates = (session.query(BotEvent.detail)
+                                  .filter(BotEvent.telegram_id == str(chat_id),
+                                          BotEvent.event_type == "ADMIN_REVIEW_IMAGE_PROMPT")
+                                  .order_by(BotEvent.id.desc()).all())
                 for candidate in candidates:
-                    photo_info = json.loads(candidate[0])
-                    if int(photo_info.get("prompt_id") or 0) == q.message.message_id:
-                        _log_event(chat_id, "DEPOSIT_REVIEW_PROOF", json.dumps(photo_info))
+                    saved = json.loads(candidate[0])
+                    if (saved.get("prompt_id") == q.message.message_id
+                            and saved.get("file_id") and saved.get("message_id")):
+                        photo_info = saved
                         break
-            except Exception as e:
-                logging.warning("No pude asociar comprobante confirmado %s: %s", chat_id, e)
+            except Exception:
+                logging.exception("No pude asociar comprobante confirmado %s", chat_id)
+            if not photo_info:
+                await q.message.reply_text(
+                    "No pude identificar esa imagen. Reenvíala y selecciona «Es mi depósito»."
+                    if lang == "es" else "I couldn't identify that image. Send it again and choose “This is my deposit”."
+                )
+                return
             try:
                 await q.edit_message_reply_markup(reply_markup=None)
             except Exception:
-                pass
-            _log_event(chat_id, "DEPOSIT_REPORTED", "PHOTO_CONFIRMED_BY_USER")
-            _tracking_fire_event(chat_id, "DEPOSIT_REPORTED", "PHOTO_CONFIRMED_BY_USER")
-            _prune_pending_ai_after_operation(context, chat_id, ["DEPOSITO"], reason="imagen confirmada como depósito")
-            brokers = _broker_validated_brokers(chat_id)
-            if len(brokers) == 1:
-                _broker_flow_set(chat_id, pending_deposit_broker=brokers[0])
-                msg = (
-                    f"✅ Recibido. Estoy revisando tu depósito de {_broker_label(brokers[0])}. Te confirmaré por este chat cuando quede validado."
-                    if lang == "es" else
-                    f"✅ Received. I’m reviewing your {_broker_label(brokers[0])} deposit. I’ll confirm here once it is validated."
-                )
-                sent_reply = await q.message.reply_text(msg)
-            else:
-                _broker_flow_set(chat_id, pending_deposit_broker="")
-                msg = "✅ Recibido. Elige el broker al que corresponde este depósito:" if lang == "es" else "✅ Received. Choose the broker this deposit belongs to:"
-                sent_reply = await q.message.reply_text(msg, reply_markup=_broker_selection_keyboard("deposit", lang))
-            await send_admin_auto_log(context, update, "AUTO_IMG_DEPOSIT_VALIDATING", msg, sent_messages=(sent_reply,))
-            await context.bot.send_message(
-                chat_id=ADMIN_ID,
-                text=f"💰 COMPROBANTE CONFIRMADO POR EL USUARIO\nUsuario ID: {chat_id}\nPendiente de revisión manual; todavía no se validó ningún monto.",
-                reply_markup=admin_user_quick_keyboard(chat_id, "deposit_proof"),
-            )
+                return
+            await _process_confirmed_deposit_photo(update, context, chat_id, lang, photo_info)
             return
         msg = (
             "✅ Recibí tu comprobante. Primero necesito validar el ID de la cuenta a la que corresponde; el depósito todavía no está en validación. Envía tu ID en texto si aún no lo has enviado."
@@ -16989,124 +17086,24 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.message.video and not (update.message.caption or "").strip():
         return
 
-    # En POST una foto se toma como comprobante inicial; en DEPOSITED se trata como
-    # depósito adicional para posible subida de nivel. En ambos casos Johanna revisa
-    # el monto y el bot calcula el nivel antes de habilitar accesos.
+    # A photo is unclassified until the sender selects its purpose.
     if update.message and update.message.photo:
-        caption = (update.message.caption or "").strip()
-        current_stage, _ = _repair_inconsistent_stage(chat_id)
-        current_level_for_photo = (_vip_get_state(chat_id, create=False) or {}).get("level") or VIP_LEVEL_NONE
-        if current_stage == STAGE_DEPOSITED and current_level_for_photo == VIP_LEVEL_PRESTIGE:
-            qtxt = (
-                "🏆 Ya estás en Prestige, el nivel más alto de mi comunidad. No necesito volver a validar tu ID ni revisar esta imagen para subir de nivel. Cuéntame qué necesitas consultar o gestionar con esta captura y te respondo según eso. 😊"
-                if lang == "es" else
-                "🏆 You are already Prestige, the highest level in my community. I do not need to validate your ID again or review this image for an upgrade. Tell me what you need to check or manage with this screenshot and I’ll respond accordingly. 😊"
-            )
-            sent_reply = await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)))
-            await send_admin_auto_log(context, update, "PRESTIGE_IMAGE_CONTEXT_REQUIRED", qtxt, sent_messages=(sent_reply,))
-            return
-        if current_stage == STAGE_DEPOSITED and _premium100_context_image(caption, chat_id):
-            reply = _premium100_context_image_reply(lang)
-            sent_reply = await update.message.reply_text(reply)
-            await send_admin_auto_log(context, update, "PREMIUM100_CONTEXT_IMAGE", reply, sent_messages=(sent_reply,))
-            return
-        if current_stage in (STAGE_POST, STAGE_DEPOSITED):
-            promo_part = _premium100_participant(chat_id)
-            if current_stage == STAGE_POST and promo_part and promo_part.get("status") in {"ID_VALIDATED", "RESERVED", "PROOF_PENDING"}:
-                stockity_state = _broker_get(chat_id, BROKER_STOCKITY, create=False) or {}
-                if stockity_state.get("id_validated"):
-                    claim_ok, claim_reason, promo_counts = _premium100_claim_proof(chat_id)
-                    if not claim_ok:
-                        if claim_reason == "SOLD_OUT":
-                            qtxt = "🔒 Los cupos Premium USD 100 ya fueron asignados antes de que tu comprobante quedara registrado. No voy a procesar esta imagen como activación promocional automática. Escríbeme aquí si necesitas que revise tu caso."
-                        elif claim_reason == "INACTIVE":
-                            qtxt = "⏸ La promoción Premium USD 100 está pausada para nuevas asignaciones. No voy a procesar esta imagen como activación promocional automática hasta que la promoción vuelva a estar activa."
-                        else:
-                            qtxt = "⚠️ No pude asegurar tu cupo promocional. No realizaré una activación automática con esta imagen; escríbeme aquí para revisar el caso."
-                        sent_reply = await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)), reply_markup=support_keyboard(lang, chat_id))
-                        await send_admin_auto_log(context, update, "PREMIUM100_PROOF_NOT_CLAIMED", qtxt, sent_messages=(sent_reply,))
-                        return
-                    _prune_pending_ai_after_operation(context, chat_id, ["DEPOSITO"], reason="comprobante PREMIUM100 recibido")
-                    _log_event(chat_id, "DEPOSIT_REVIEW_PROOF", json.dumps({"file_id": update.message.photo[-1].file_id, "message_id": update.message.message_id, "telegram_id": chat_id, "promo": "PREMIUM100"}))
-                    _log_event(chat_id, "DEPOSIT_REPORTED", caption or "PHOTO_PROOF_PREMIUM100")
-                    _tracking_fire_event(chat_id, "DEPOSIT_REPORTED", caption or "PHOTO_PROOF_PREMIUM100")
-                    _broker_flow_set(chat_id, pending_deposit_broker=BROKER_STOCKITY)
-                    qtxt = "✅ Comprobante recibido. Tu cupo Premium USD 100 queda protegido mientras reviso el depósito de Stockity. Te confirmaré por este chat cuando quede validado."
-                    sent_reply = await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)))
-                    await send_admin_auto_log(context, update, "PREMIUM100_PROOF_PENDING", qtxt, sent_messages=(sent_reply,))
-                    await context.bot.send_message(
-                        chat_id=ADMIN_ID,
-                        text=f"🔥 PREMIUM USD 100 · COMPROBANTE RECIBIDO\nUsuario ID: {chat_id}\nCupo protegido hasta revisión manual. Validar monto real en Stockity.",
-                        reply_markup=admin_user_quick_keyboard(chat_id, "deposit_proof"),
-                    )
-                    return
-            _prune_pending_ai_after_operation(context, chat_id, ["DEPOSITO"], reason="comprobante de depósito recibido")
-            photo = update.message.photo[-1]
-            previous_proof = _admin_review_proof_info(chat_id)
-            repeated_proof = _same_pending_deposit_proof(previous_proof, photo)
-            brokers = _broker_validated_brokers(chat_id)
-            known_broker = _broker_flow_get(chat_id).get("pending_deposit_broker") if repeated_proof else ""
-            if not repeated_proof:
-                _log_event(chat_id, "DEPOSIT_REVIEW_PROOF", json.dumps({"file_id": photo.file_id, "file_unique_id": getattr(photo, "file_unique_id", None), "message_id": update.message.message_id, "telegram_id": chat_id}))
-                _log_event(chat_id, "DEPOSIT_REPORTED", caption or "PHOTO_PROOF")
-                _tracking_fire_event(chat_id, "DEPOSIT_REPORTED", caption or "PHOTO_PROOF")
-            if repeated_proof and known_broker in brokers:
-                qtxt = (
-                    f"✅ Ya recibí este comprobante de {_broker_label(known_broker)} y sigue pendiente de mi revisión. No necesitas reenviarlo; te avisaré cuando el depósito quede validado."
-                    if lang == "es" else
-                    f"✅ I already received this {_broker_label(known_broker)} proof and it is still pending my review. You do not need to send it again; I will let you know once the deposit is validated."
-                )
-                sent_reply = await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)))
-                log_intent = "DEPOSIT_PROOF_DUPLICATE_PENDING"
-            elif len(brokers) > 1:
-                _broker_flow_set(chat_id, pending_deposit_broker="")
-                qtxt = (
-                    "✅ Recibido. Para revisar correctamente este depósito necesito saber a cuál de tus cuentas corresponde. Elige el broker:"
-                    if lang == "es" else
-                    "✅ Received. To review this deposit correctly, tell me which account it belongs to. Choose the broker:"
-                )
-                sent_reply = await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)), reply_markup=_broker_selection_keyboard("deposit", lang))
-                log_intent = "DEPOSIT_PROOF_BROKER_REQUIRED"
-            elif len(brokers) == 1:
-                _broker_flow_set(chat_id, pending_deposit_broker=brokers[0])
-                qtxt = (
-                    f"✅ Recibido. Estoy revisando tu depósito de {_broker_label(brokers[0])}. Te confirmaré por este chat cuando quede validado."
-                    if lang == "es" else
-                    f"✅ Received. I’m reviewing your {_broker_label(brokers[0])} deposit. I’ll confirm here once it is validated."
-                )
-                sent_reply = await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)))
-                log_intent = f"DEPOSIT_PROOF_{brokers[0]}"
-            else:
-                # Usuario de una versión anterior: antes de sumar cualquier depósito
-                # debe identificar a qué broker pertenece su cuenta validada.
-                _broker_flow_set(chat_id, pending_deposit_broker="")
-                qtxt = (
-                    "✅ Recibido. Para separar correctamente tus depósitos necesito identificar el broker de esta cuenta. Elige BINOMO o STOCKITY:"
-                    if lang == "es" else
-                    "✅ Received. To keep your deposits separated correctly, I need to identify the broker for this account. Choose BINOMO or STOCKITY:"
-                )
-                sent_reply = await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)), reply_markup=_broker_selection_keyboard("deposit", lang))
-                log_intent = "DEPOSIT_PROOF_LEGACY_BROKER_REQUIRED"
-            await send_admin_auto_log(context, update, log_intent, qtxt, sent_messages=(sent_reply,))
-            return
-
-        if not caption:
-            qtxt = (
-                "📩 Recibido. ¿Esta imagen es tu ID de Stockity/Binomo/Exnova, tu comprobante de depósito/activación o era otra cosa?"
-                if lang == "es" else
-                "📩 Received. Is this image your Stockity/Binomo/Exnova ID, your deposit/activation proof, or something else?"
-            )
-            kb = InlineKeyboardMarkup([
-                [
-                    InlineKeyboardButton("📌 Es mi ID" if lang == "es" else "📌 This is my ID", callback_data=f"IMG_IS_ID|{chat_id}"),
-                    InlineKeyboardButton("💳 Es mi depósito" if lang == "es" else "💳 This is my deposit", callback_data=f"IMG_IS_DEP|{chat_id}")
-                ],
-                [InlineKeyboardButton("❌ Era otra cosa" if lang == "es" else "❌ Something else", callback_data=f"IMG_IS_OTHER|{chat_id}")],
-            ])
-            prompt = await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)), reply_markup=kb)
-            _log_event(chat_id, "ADMIN_REVIEW_IMAGE_PROMPT", json.dumps({"prompt_id": prompt.message_id, "file_id": update.message.photo[-1].file_id, "message_id": update.message.message_id}))
-            await send_admin_auto_log(context, update, "AUTO_IMAGE", qtxt, sent_messages=(prompt,))
-            return
+        qtxt = (
+            "📩 Recibido. ¿Esta imagen es tu ID de Stockity/Binomo/Exnova, tu comprobante de depósito/activación o era otra cosa?"
+            if lang == "es" else
+            "📩 Received. Is this image your Stockity/Binomo/Exnova ID, your deposit/activation proof, or something else?"
+        )
+        kb = InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("📌 Es mi ID" if lang == "es" else "📌 This is my ID", callback_data=f"IMG_IS_ID|{chat_id}"),
+                InlineKeyboardButton("💳 Es mi depósito" if lang == "es" else "💳 This is my deposit", callback_data=f"IMG_IS_DEP|{chat_id}")
+            ],
+            [InlineKeyboardButton("❌ Era otra cosa" if lang == "es" else "❌ Something else", callback_data=f"IMG_IS_OTHER|{chat_id}")],
+        ])
+        prompt = await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)), reply_markup=kb)
+        _log_event(chat_id, "ADMIN_REVIEW_IMAGE_PROMPT", json.dumps({"prompt_id": prompt.message_id, "file_id": update.message.photo[-1].file_id, "file_unique_id": getattr(update.message.photo[-1], "file_unique_id", None), "message_id": update.message.message_id}))
+        await send_admin_auto_log(context, update, "AUTO_IMAGE", qtxt, sent_messages=(prompt,))
+        return
 
     texto = update.message.text or update.message.caption or user_audio_transcript or ""
     if not texto.strip():
