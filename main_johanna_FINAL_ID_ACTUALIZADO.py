@@ -1611,6 +1611,35 @@ def _premium100_entry_evidence(chat_id: int):
     return {"origin": "Sin entrada promocional registrada", "date": ""}
 
 
+def _premium100_claim_reply(question: str, chat_id: int, lang: str) -> str:
+    """Responder a un reclamo de acceso tras un depósito ya validado."""
+    normalized = _norm(question)
+    if not _premium100_question(question) or not re.search(r"(?<!\d)100(?!\d)|\b(?:premium|premiun)\b", normalized):
+        return ""
+    if not re.search(
+        r"\b(?:hice|use|me registre|entre|aplique|deposite|me activaron|me quedo|"
+        r"i used|i joined|i signed up|i deposited|i got|i was given)\b",
+        normalized,
+    ):
+        return ""
+    state = _vip_get_state(chat_id, create=False) or {}
+    account = _broker_get(chat_id, BROKER_STOCKITY, create=False) or {}
+    if state.get("level") != VIP_LEVEL_BASIC or not account.get("deposit_count"):
+        return ""
+    evidence = _premium100_entry_evidence(chat_id)
+    if evidence.get("origin") == "Sin entrada promocional registrada":
+        return (
+            "Your Stockity deposit was validated and Basic access is active. I don't see a Premium100 registration in the bot. To review your case, please send a screenshot of the promotion message or button you used."
+            if lang == "en" else
+            "Tu depósito de Stockity ya está validado y tienes acceso Básico. En el bot no aparece una inscripción a Premium100. Para revisar tu caso, envíame una captura del mensaje o botón de la promoción que usaste."
+        )
+    return (
+        "Your Stockity deposit was validated and Basic access is active. I need to check the promotion details to see whether your access should be adjusted. Please send a screenshot of the promotion message or button you used."
+        if lang == "en" else
+        "Tu depósito de Stockity ya está validado y tienes acceso Básico. Voy a revisar los datos de la promoción para confirmar si corresponde ajustar tu acceso. Envíame una captura del mensaje o botón que usaste."
+    )
+
+
 def _premium100_admin_user_text(chat_id: int):
     part = _premium100_participant(chat_id)
     evidence = _premium100_entry_evidence(chat_id)
@@ -17037,6 +17066,12 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
         _prune_pending_ai_after_operation(context, chat_id, ["ID_SUBMIT"], reason="ID ya validado reconocido")
         sent_reply = await update.message.reply_text(repeated_id_reply)
         await send_admin_auto_log(context, update, "VALIDATED_ID_ALREADY_RECORDED", repeated_id_reply, sent_messages=(sent_reply,))
+        return
+
+    promo_claim_reply = _premium100_claim_reply(texto, chat_id, lang)
+    if promo_claim_reply:
+        sent_reply = await update.message.reply_text(promo_claim_reply)
+        await send_admin_auto_log(context, update, "PREMIUM100_ACCESS_CLAIM", promo_claim_reply, sent_messages=(sent_reply,))
         return
 
     review_reply = _deposit_review_followup_reply(texto, chat_id, lang)
