@@ -1752,7 +1752,7 @@ def _premium100_answer(question: str, chat_id: int, lang: str = "es") -> str:
     counts = _premium100_counts()
     account = {} if for_other else (_broker_get(chat_id, BROKER_STOCKITY, create=False) or {})
     en = lang == "en"
-    offer = ("The community is free. This promotion gives access to Premium tools with a personal USD 100 deposit directly into your own trading account instead of the normal USD 200, exclusively for new Stockity accounts enrolled in the promotion. This is not a payment to me or a subscription. See Premium and the promotion in the buttons below 👇" if en else "Toda la comunidad es gratuita. Esta promo te permite acceder a las herramientas del nivel Premium con un depósito personal de USD 100 directamente en tu propia cuenta de trading en vez de los USD 200 habituales, exclusivamente con una cuenta nueva Stockity inscrita en la promoción. No es un pago a mí ni una suscripción. Mira el nivel Premium y la promoción en los siguientes botones 👇")
+    offer = ("This promotion gives access to Premium tools with a personal USD 100 deposit directly into your own trading account instead of the normal USD 200, exclusively for new Stockity accounts enrolled in the promotion. This is not a payment to me or a subscription. See Premium and the promotion in the buttons below 👇" if en else "Esta promo te permite acceder a las herramientas del nivel Premium con un depósito personal de USD 100 directamente en tu propia cuenta de trading en vez de los USD 200 habituales, exclusivamente con una cuenta nueva Stockity inscrita en la promoción. No es un pago a mí ni una suscripción. Mira el nivel Premium y la promoción en los siguientes botones 👇")
     status = (part or {}).get('status')
     if status == 'ACTIVATED':
         return ("Your promotional Premium access was activated. Your real validated deposit is used for future upgrades under the normal upgrade rules." if en else "Tu acceso Premium promocional ya fue activado. Para futuros upgrades se cuenta tu depósito real validado y se aplican las reglas normales de upgrade.")
@@ -1768,9 +1768,9 @@ def _premium100_answer(question: str, chat_id: int, lang: str = "es") -> str:
         r"sigue|aun|todavia|esta activa|hay cupos|quedan cupos|disponib|still|available|active|any slots", _norm(question))) and not re.search(
         r"como|requisit|condicion|reserva|venc|cuanto tiempo|how|condition|requirement|reserv|expir", _norm(question))
     if availability_only and not protected:
-        return (f"Yes, the promotion is active: {available}/{counts['total']} slots are available. Premium requires a personal USD 100 deposit into your own trading account instead of USD 200, exclusively for new Stockity accounts enrolled in the promotion. My community is free. See the conditions in the promotion button."
+        return (f"Yes, the promotion is active: {available}/{counts['total']} slots are available. Premium requires a personal USD 100 deposit into your own trading account instead of USD 200, exclusively for new Stockity accounts enrolled in the promotion. See the conditions in the promotion button."
                 if en else
-                f"Sí, la promoción está activa: quedan {available}/{counts['total']} cupos. Permite acceder a Premium con un depósito personal de USD 100 en tu propia cuenta de trading, en vez de USD 200, exclusivamente para cuentas nuevas de Stockity inscritas en la promoción. Mi comunidad es gratuita. Puedes ver las condiciones en el botón de la promoción.")
+                f"Sí, la promoción está activa: quedan {available}/{counts['total']} cupos. Permite acceder a Premium con un depósito personal de USD 100 en tu propia cuenta de trading, en vez de USD 200, exclusivamente para cuentas nuevas de Stockity inscritas en la promoción. Puedes ver las condiciones en el botón de la promoción.")
     msg = offer + (f"\n\nAvailable slots: {available}/{counts['total']}." if en else f"\n\nCupos disponibles: {available}/{counts['total']}.")
     if status == 'PROOF_PENDING':
         msg += "\n\nYour receipt was received and your slot is protected while Johanna reviews it." if en else "\n\nTu comprobante ya fue recibido y tu cupo está protegido mientras Johanna lo revisa."
@@ -1784,7 +1784,7 @@ def _premium100_answer(question: str, chat_id: int, lang: str = "es") -> str:
         msg += "\n\nUse the official promotion entry, send your new Stockity account ID and wait for validation before depositing." if en else "\n\nEntra por la promoción oficial, envía el ID de tu cuenta nueva Stockity y espera su validación antes de depositar."
     if available <= 5 or re.search(r"reserva|venc|tiempo|reserv|expir|how long", _norm(question)):
         msg += "\n\nA 90-minute reservation is available only for the last 5 slots, after ID validation." if en else "\n\nLa reserva de 90 minutos aplica solo en los últimos 5 cupos, después de validar el ID."
-    return _clarify_free_community(msg, lang)
+    return _clarify_free_community(msg, lang, question)
 
 
 def _premium100_admin_text():
@@ -6627,7 +6627,7 @@ def _bot_access_price_answer(question: str, chat_id: int, lang: str = "es") -> s
     if not _bot_price_question(question):
         return ""
     en = lang == "en"
-    intro = ("The community is free. The AI CRYPTO IDX 24/7 bot is included in Premium; it is not sold separately." if en else "Toda la comunidad es gratuita. El bot IA CRYPTO IDX 24/7 está incluido en Premium; no se vende por separado.")
+    intro = ("The AI CRYPTO IDX 24/7 bot is included in Premium; it is not sold separately." if en else "El bot IA CRYPTO IDX 24/7 está incluido en Premium; no se vende por separado.")
     if _active_member_level(chat_id) in {VIP_LEVEL_PREMIUM, VIP_LEVEL_PRESTIGE}:
         return intro + (" Your current level already includes this access; you do not need another deposit to obtain it." if en else " Tu nivel actual ya incluye este acceso; no necesitas otro depósito para obtenerlo.")
     counts = _premium100_counts()
@@ -7074,10 +7074,10 @@ def _ai_delivery_text(answer: str, question: str, chat_id: int, lang: str = "es"
     value = re.sub(r"\b(?:a|to) Johanna\b", "to me" if lang == "en" else "a mí", value, flags=re.I)
     value = re.sub(r"\bJohanna (?:debe revisar y confirmar|must review and confirm)\b",
                    "I must review and confirm" if lang == "en" else "debo revisar y confirmar", value, flags=re.I)
-    return _trim_generic_ai_closer(_neutralize_ai_gender(_clarify_free_community(value, lang), lang), lang)
+    return _trim_generic_ai_closer(_neutralize_ai_gender(_clarify_free_community(value, lang, question), lang), lang)
 
 
-def _clarify_free_community(answer: str, lang: str = "es") -> str:
+def _clarify_free_community(answer: str, lang: str = "es", question: str = "") -> str:
     value = (answer or "").strip()
     footer = ("The community is free; the deposit goes directly into your own trading account. It is not a payment to me or a subscription."
               if lang == "en" else
@@ -7085,6 +7085,16 @@ def _clarify_free_community(answer: str, lang: str = "es") -> str:
     # Inspect the substantive reply, not the canned footer itself. Module numbers
     # or a level name alone must never introduce a discussion about deposits.
     body = value[:-len("\n\n" + footer)].rstrip() if value.endswith("\n\n" + footer) else value
+    fee_question = bool(re.search(
+        r"\b(?:gratis|gratuit[oa]|free|fee|membership fee|cobras|cobran|cuota|membresia|pay you|pagarte)\b",
+        _norm(question),
+    ))
+    if not fee_question:
+        body = re.sub(
+            r"\b(?:(?:toda|mi|la)\s+)*(?:comunidad(?:\s+vip)?\s+es\s+gratuit[oa]|(?:the\s+|my\s+|entire\s+)*community\s+is\s+free)\s*[.!]\s*",
+            "", body, flags=re.I,
+        ).strip()
+        value = body
     t = _norm(body)
     monetary_context = bool(
         re.search(r"\b(?:usd|usdt|cop|eur)\s*\d|[$€]\s*\d|\d[\d.,]*\s*(?:dolares?|dollars?|euros?|usd|usdt|cop|eur)(?!\w)|\d[\d.,]*\s*[$€]", t)
@@ -7094,13 +7104,12 @@ def _clarify_free_community(answer: str, lang: str = "es") -> str:
         return body
     if re.search(r"\bpanel\b", t):
         # The trading deposit and paid panel subscription are separate concepts.
-        # Keep the existing community-only footer unchanged for all other topics.
-        complete = (("community" in t and "free" in t and "own" in t and "subscription" in t and "separate" in t)
+        complete = (("own" in t and "subscription" in t and "separate" in t)
                     if lang == "en" else
-                    ("comunidad" in t and "gratuita" in t and "propia cuenta" in t and "suscripcion" in t and "independiente" in t))
-        note = ("My VIP community is free. The deposit goes into your own trading account; the panel has a separate monthly subscription."
+                    ("propia cuenta" in t and "suscripcion" in t and "independiente" in t))
+        note = ("The deposit goes into your own trading account; the panel has a separate monthly subscription."
                 if lang == "en" else
-                "Mi comunidad VIP es gratuita. El depósito va a tu propia cuenta de trading; el panel tiene una suscripción mensual independiente.")
+                "El depósito va a tu propia cuenta de trading; el panel tiene una suscripción mensual independiente.")
         return body if complete else body + "\n\n" + note
     t = _norm(value)
     if not (re.search(r"\d", t) and re.search(r"premium|prestige|basico|basic|promocion|promotion", t)):
@@ -7114,7 +7123,7 @@ def _clarify_free_community(answer: str, lang: str = "es") -> str:
         value = re.sub(r"\bpor (USD\s*\d+(?:[.,]\d+)?)", r"con un depósito personal de \1 en tu propia cuenta de trading", value, flags=re.I)
         note = "Toda la comunidad es gratuita; el depósito va directamente a tu propia cuenta de trading. No es un pago a mí ni una suscripción."
         complete = ("comunidad es gratuita" in t or "comunidad es gratuito" in t) and "propia cuenta" in t
-    return value if complete else value + "\n\n" + note
+    return value if complete or not fee_question else value + "\n\n" + note
 
 
 def _ai_entry_promo_available(question: str, chat_id: int) -> bool:
@@ -7152,11 +7161,11 @@ def _ai_entry_promo_answer(question: str, chat_id: int, lang: str = "es") -> str
         return ("The community minimum is USD 50 for Basic. USD 200 is recommended for normal Premium.\n\n"
                 "There is also a promotion to access Premium tools with USD 100 instead of USD 200, exclusively for new Stockity accounts enrolled in the promotion, subject to available slots or your existing reservation. "
                 f"Available slots: {slots}/{total}. See Premium and the promotion in the buttons below 👇\n\n"
-                f"{note} The community is free. The deposit goes directly into your own trading account; it is not a payment to me or a subscription.")
+                f"{note} The deposit goes directly into your own trading account; it is not a payment to me or a subscription.")
     return ("El mínimo de la comunidad es USD 50 para Básico. Lo recomendado es USD 200 para Premium normal.\n\n"
             "También hay una promo para acceder a las herramientas Premium con USD 100 en vez de USD 200, exclusiva para cuentas nuevas Stockity inscritas en la promoción, según cupos disponibles o tu reserva vigente. "
             f"Cupos disponibles: {slots}/{total}. Mira Premium y la promoción en los siguientes botones 👇\n\n"
-            f"{note} Toda la comunidad es gratuita. El depósito va directamente a tu propia cuenta de trading; no es un pago a mí ni una suscripción.")
+            f"{note} El depósito va directamente a tu propia cuenta de trading; no es un pago a mí ni una suscripción.")
 
 
 def ai_context_keyboard(question: str, lang: str = "es", chat_id: int = None):
@@ -7416,7 +7425,7 @@ def _ai_runtime_context(chat_id: int, lang: str = "es") -> str:
         lines.append(stage_labels.get(stage_now, stage_now))
 
     lines.append("REPLY RULES: Speak as Johanna in first person: my community, my link, not a payment to me. "
-                 "For access amounts, state that the community is free, registration must be under my link, "
+                 "For access amounts, explain that registration must be under my link, "
                  "the trading ID must be approved BEFORE depositing, and the deposit goes into that same personal account. "
                  "Respect already approved/rejected/pending IDs and active levels. "
                  "When the active promotion applies, mention the exact USD100 versus normal USD200, real slot availability, "
@@ -7575,7 +7584,7 @@ def _ai_runtime_context(chat_id: int, lang: str = "es") -> str:
                 lines.append(("User PREMIUM100 status: " if lang == "en" else "Estado PREMIUM100 del usuario: ") + str(p100_part.get("status") or ""))
     except Exception as e:
         logging.info("No pude añadir contexto PREMIUM100 para %s: %s", chat_id, e)
-    lines.append("The entire community is free. Access amounts are personal deposits directly into the user own trading account, never fees paid to Johanna or subscriptions. State this explicitly whenever discussing access amounts or a promotion. Never present Premium as being sold for USD100 or USD200.")
+    lines.append("Answer the user's specific question. Mention that the community is free only if the user asks whether it is free or whether there is a fee. Describe access amounts as personal deposits into the user's trading account. Never present Premium as being sold for USD100 or USD200.")
     return "\n".join(lines)
 
 def remarketing_keyboard(lang: str = "es") -> InlineKeyboardMarkup:
@@ -16444,7 +16453,7 @@ EJEMPLOS REALES RECIENTES DE CÓMO RESPONDE JOHANNA:
         return ""
 
 
-async def _send_scheduled_ai_admin_log(context: ContextTypes.DEFAULT_TYPE, chat_id: int, question: str, answer: str):
+async def _send_scheduled_ai_admin_log(context: ContextTypes.DEFAULT_TYPE, chat_id: int, question: str, answer: str, *, sent_message=None):
     text_value = (
         "🤖 RESPUESTA IA DIFERIDA\n"
         f"Usuario ID: {chat_id}\n"
@@ -16455,7 +16464,14 @@ async def _send_scheduled_ai_admin_log(context: ContextTypes.DEFAULT_TYPE, chat_
     if len(text_value) > 3900:
         text_value = text_value[:3900] + "\n\n...(recortado)"
     try:
-        await context.bot.send_message(chat_id=ADMIN_ID, text=text_value, disable_web_page_preview=True)
+        markup = None
+        if (sent_message and sent_message.chat_id == chat_id and sent_message.message_id > 0
+                and chat_id != ADMIN_ID and _is_private_user_id(chat_id)):
+            markup = InlineKeyboardMarkup([[InlineKeyboardButton(
+                "🗑️ Eliminar respuesta del usuario",
+                callback_data=f"auto_reply_delete:ask:{chat_id}:{sent_message.message_id}",
+            )]])
+        await context.bot.send_message(chat_id=ADMIN_ID, text=text_value, disable_web_page_preview=True, reply_markup=markup)
     except Exception as e:
         logging.info("No pude enviar log de IA diferida: %s", e)
 
@@ -16593,7 +16609,7 @@ async def delayed_ai_reply(context: ContextTypes.DEFAULT_TYPE):
             base_markup = support_keyboard(lang, chat_id)
         if _should_offer_personal_chat(chat_id, question, personal_review=personal_review):
             base_markup = _append_personal_chat_button(base_markup, lang)
-        await context.bot.send_message(
+        sent_reply = await context.bot.send_message(
             chat_id=chat_id,
             text=answer,
             reply_markup=base_markup,
@@ -16601,7 +16617,7 @@ async def delayed_ai_reply(context: ContextTypes.DEFAULT_TYPE):
         )
         _clear_pending_ai_db(chat_id)
         _append_ai_exchange(chat_id, question, answer, assistant_source="ai")
-        await _send_scheduled_ai_admin_log(context, chat_id, question, answer)
+        await _send_scheduled_ai_admin_log(context, chat_id, question, answer, sent_message=sent_reply)
     except Exception as e:
         if _is_blocked_user_error(e):
             _cleanup_blocked_user_tasks(context, chat_id, source="delayed_ai")
