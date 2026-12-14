@@ -1618,6 +1618,7 @@ def _premium100_claim_reply(question: str, chat_id: int, lang: str) -> str:
         return ""
     if not re.search(
         r"\b(?:hice|use|me registre|entre|aplique|deposite|me activaron|me quedo|"
+        r"ingrese (?:los |usd )?100|puse (?:los |usd )?100|no (?:sabia|habia entendido) que.{0,55}enlace|"
         r"i used|i joined|i signed up|i deposited|i got|i was given)\b",
         normalized,
     ):
