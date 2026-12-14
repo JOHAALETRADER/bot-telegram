@@ -6717,11 +6717,36 @@ def _deposit_review_followup_query(question: str) -> bool:
     return waiting or paid or checking
 
 
+def _premium100_context_image(caption: str, chat_id: int) -> bool:
+    """Recognize a referenced promotion screenshot, not an additional deposit receipt."""
+    if not re.fullmatch(r"(?:yo\s+)?(?:vi|lo que vi)(?:\s+fue)?\s+(?:esta|este|esto)[.! ]*",
+                        _norm(caption or "")):
+        return False
+    stockity = _broker_get(chat_id, BROKER_STOCKITY, create=False) or {}
+    if stockity.get("level") != VIP_LEVEL_BASIC or not stockity.get("deposit_count"):
+        return False
+    return any(
+        item.get("role") == "user" and _premium100_question(str(item.get("content") or ""))
+        and re.search(r"(?<!\d)100(?!\d)|\benlace\b", _norm(str(item.get("content") or "")))
+        for item in _load_ai_history(chat_id)[-12:]
+    )
+
+
+def _premium100_context_image_reply(lang: str) -> str:
+    if lang == "en":
+        return ("Your Stockity deposit has already been validated and Basic access is active. "
+                "The screenshot is for reviewing the promotion you saw.")
+    return ("Tu depósito de Stockity ya está validado y tienes el nivel Básico activo. "
+            "La captura sirve para revisar la promoción que viste.")
+
+
 def _pending_deposit_review_context(chat_id: int) -> dict:
     """Read only: an actual receipt in the unconfirmed deposit cycle is required."""
     proof = _admin_review_proof_info(chat_id)
     if not proof.get("file_id"):
         return {}
+    if _premium100_context_image(proof.get("reported_caption"), chat_id):
+        return {"promotion_image": True, "broker": BROKER_STOCKITY}
     brokers = _broker_validated_brokers(chat_id)
     broker = _broker_flow_get(chat_id).get("pending_deposit_broker")
     if broker not in brokers:
@@ -6735,6 +6760,8 @@ def _deposit_review_followup_reply(question: str, chat_id: int, lang: str = "es"
     review = _pending_deposit_review_context(chat_id)
     if not review:
         return ""
+    if review.get("promotion_image"):
+        return _premium100_context_image_reply(lang)
     broker = review["broker"]
     if broker:
         return (f"I received your {_broker_label(broker)} deposit proof and it is pending my review. I will confirm here once it has been validated. You do not need to register or send the ID or proof again."
@@ -7857,6 +7884,8 @@ def _admin_review_proof_info(chat_id):
         info = json.loads(photo[0]) if photo else {}
         if not isinstance(info, dict) or str(info.get("telegram_id", chat_id)) != str(chat_id):
             return {}
+        if info:
+            info["reported_caption"] = reported.detail or ""
         return info
     except Exception as e:
         logging.warning("No pude leer comprobante de %s: %s", chat_id, e)
@@ -16975,6 +17004,11 @@ async def manejar_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             sent_reply = await update.message.reply_text(_premium100_localize(qtxt, get_user_lang(chat_id)))
             await send_admin_auto_log(context, update, "PRESTIGE_IMAGE_CONTEXT_REQUIRED", qtxt, sent_messages=(sent_reply,))
+            return
+        if current_stage == STAGE_DEPOSITED and _premium100_context_image(caption, chat_id):
+            reply = _premium100_context_image_reply(lang)
+            sent_reply = await update.message.reply_text(reply)
+            await send_admin_auto_log(context, update, "PREMIUM100_CONTEXT_IMAGE", reply, sent_messages=(sent_reply,))
             return
         if current_stage in (STAGE_POST, STAGE_DEPOSITED):
             promo_part = _premium100_participant(chat_id)
