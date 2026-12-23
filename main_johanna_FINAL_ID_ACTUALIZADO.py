@@ -13573,7 +13573,14 @@ def _personal_escalation_intent(texto: str):
         re.search(r"\b(?:como (?:va|sigue)|en que va|novedades (?:de|sobre))\s+(?:(?:la|mi|tu)\s+)?gestion\b", t)
         and not re.search(r"\b(?:id|deposito|retiro|registro|comprobante)\b", t)
     )
-    if generic_management_signal and (generic_context or management_followup) and not risk_management:
+    account_for_management = bool(re.search(
+        r"\bcuenta\s+(?:que\s+(?:tu\s+)?(?:creaste|abriste|configuraste)\s+)?para\s+(?:la\s+)?gestion\b"
+        r"|\baccount\s+(?:you\s+(?:created|opened|set\s+up)\s+)?for\s+(?:(?:the|capital|account)\s+)?management\b",
+        t,
+    ))
+    if not risk_management and (account_for_management or (
+        generic_management_signal and (generic_context or management_followup)
+    )):
         return "GESTION_CAPITAL"
 
     return None
@@ -14317,9 +14324,9 @@ def _immediate_block(intent: str, lang: str):
         )
     if intent == "GESTION_CAPITAL":
         return (
-            "📊 Este tema prefiero hablarlo directamente contigo porque cada gestión depende del caso. Escríbeme a mi chat personal y lo revisamos juntos. 👇"
+            "Escríbeme a mi chat personal y con mucho gusto reviso tu caso. 👇"
             if lang == "es" else
-            "📊 I prefer to discuss this directly with you because each management case is different. Message me in my personal chat and we’ll review it together. 👇"
+            "Message me in my personal chat and I’ll be happy to review your case. 👇"
         )
     if intent == "CUENTA_PERSONAL":
         return (
