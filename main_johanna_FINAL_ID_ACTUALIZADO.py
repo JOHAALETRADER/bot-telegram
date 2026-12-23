@@ -13569,7 +13569,11 @@ def _personal_escalation_intent(texto: str):
         "como funciona la gestion", "como es la gestion", "cuentame", "explicame",
         "modalidad", "modalidades", "acordar", "acuerdo", "contigo", "mi cuenta", "capital",
     ))
-    if generic_management_signal and generic_context and not risk_management:
+    management_followup = bool(
+        re.search(r"\b(?:como (?:va|sigue)|en que va|novedades (?:de|sobre))\s+(?:(?:la|mi|tu)\s+)?gestion\b", t)
+        and not re.search(r"\b(?:id|deposito|retiro|registro|comprobante)\b", t)
+    )
+    if generic_management_signal and (generic_context or management_followup) and not risk_management:
         return "GESTION_CAPITAL"
 
     return None
