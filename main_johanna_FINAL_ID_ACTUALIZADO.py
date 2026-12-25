@@ -138,6 +138,17 @@ async def send_admin_auto_log(context: ContextTypes.DEFAULT_TYPE, update: Update
         user_label = _telegram_display_name(u)
         msg = update.effective_message
         pregunta = ((getattr(msg, "text", None) or getattr(msg, "caption", None) or "").strip() or "(sin texto)")
+        image_selection = {
+            "IMG_IS_ID": ("Es mi ID", "This is my ID"),
+            "IMG_IS_DEP": ("Es mi depósito", "This is my deposit"),
+            "IMG_IS_OTHER": ("Era otra cosa", "Something else"),
+        }
+        if update.callback_query and intent in image_selection:
+            pregunta = image_selection[intent][0 if get_user_lang(chat_id) == "es" else 1]
+        image_reply_ids = tuple(
+            sent.message_id for sent in sent_messages
+            if sent and sent.chat_id == chat_id and sent.message_id > 0
+        ) if intent == "AUTO_IMAGE" or intent in image_selection else ()
         text = (
             "🤖 RESPUESTA AUTOMÁTICA\n"
             f"Usuario: {user_label} | ID: {chat_id}\n"
@@ -180,7 +191,7 @@ async def send_admin_auto_log(context: ContextTypes.DEFAULT_TYPE, update: Update
             reply_markup=admin_reply_markup,
         )
         try:
-            _append_ai_exchange(chat_id, pregunta, respuesta, assistant_source="auto")
+            _append_ai_exchange(chat_id, pregunta, respuesta, assistant_source="auto", reply_message_ids=image_reply_ids)
         except Exception:
             pass
     except Exception as e:
@@ -12910,7 +12921,7 @@ def _save_ai_history(chat_id: int, history):
             session.commit()
 
 
-def _append_ai_exchange(chat_id: int, user_text: str, assistant_text: str, assistant_source: str = "auto"):
+def _append_ai_exchange(chat_id: int, user_text: str, assistant_text: str, assistant_source: str = "auto", *, reply_message_ids=()):
     """Guarda el intercambio y su origen sin cambiar el esquema de BD.
 
     assistant_source puede ser manual, ai o auto. Las versiones antiguas del
@@ -12919,6 +12930,12 @@ def _append_ai_exchange(chat_id: int, user_text: str, assistant_text: str, assis
     if not user_text and not assistant_text:
         return
     history = _load_ai_history(chat_id)
+    if reply_message_ids and any(
+        item.get("role") == "assistant"
+        and set(reply_message_ids).intersection(item.get("reply_message_ids") or ())
+        for item in history
+    ):
+        return
     stamp = utcnow_naive().isoformat(timespec="seconds")
     if user_text and user_text != "(sin texto)":
         history.append({"role": "user", "content": str(user_text)[:1800], "ts": stamp})
@@ -12928,6 +12945,7 @@ def _append_ai_exchange(chat_id: int, user_text: str, assistant_text: str, assis
             "content": str(assistant_text)[:2200],
             "source": str(assistant_source or "auto"),
             "ts": stamp,
+            **({"reply_message_ids": list(reply_message_ids)} if reply_message_ids else {}),
         })
     _save_ai_history(chat_id, history)
 
